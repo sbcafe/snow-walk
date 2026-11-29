@@ -10,16 +10,15 @@ On-page controls (top right; tap or click, saved in localStorage):
 
 - `- SPEED 0.9 +` — walk speed, 0.4–1.6 m/s, eases in; random stops and slowdowns stay relative to the chosen speed
 - `PIXEL 270` / `MEDIUM 360` / `SHARP 540` — cycles the low-res render height (nearest upscale, no reload)
-- `DITHER ON/OFF` — Bayer dither
 - `QUIT` — fades sound and the screen out, then returns to the start overlay (Esc on a keyboard)
 
 Tap or click the scene (or Space) to pause and resume. Pause eases to a halt; snow and music keep going. Seeded slowdowns still happen while you walk, but they do not override a user pause.
 
-`?speed=`, `?res=` and `?nodither` still override those prefs on load.
+`?speed=` and `?res=` still override those prefs on load.
 
 ## Flags
 - `?res=270` — internal render height (landscape width scales with aspect); overrides the PIXEL/MEDIUM/SHARP preference
-- `?nodither` — disable Bayer dither (overrides the DITHER preference)
+- `?nodither` — disable Bayer dither (hidden debug flag; dither is on otherwise)
 - `?pal=8` — colour levels per channel
 - `?flakes=1500` — snowflake count (default 700 on a phone; `?flakes=0` is a real zero)
 - `?t=SECONDS` — start this many seconds into the walk (builds the path up to that point)

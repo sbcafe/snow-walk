@@ -39,7 +39,6 @@
     <button type="button" id="speed-up" aria-label="faster">+</button>
   </div>
   <button type="button" id="res">PIXEL 270</button>
-  <button type="button" id="dither">DITHER ON</button>
   <button type="button" id="music">MUSIC ON</button>
   <button type="button" id="mute">SOUND ON</button>
   <button type="button" id="quit">QUIT</button>
@@ -64,11 +63,9 @@ const loadRes = () => {
   const raw = Q.has('res') ? +Q.get('res') : numPref('snow-walk-res', 270);
   return Math.max(90, Math.min(1080, raw || 270));
 };
-const loadDither = () => Q.has('nodither') ? false : prefLoad('snow-walk-dither', true);
-function prefLoad(k, on) { try { const v = localStorage.getItem(k); if (v === 'off') return false; if (v === 'on') return true; } catch (e) {} return on; }
 let speedTarget = loadSpeed(), speed = speedTarget;
 let internalRes = loadRes();
-let ditherOn = loadDither();
+let ditherOn = !Q.has('nodither');                                  // always on unless hidden ?nodither=; ignore leftover prefs
 function resLabel(h) { const s = RES_STEPS.find((x) => x.h === h); return s ? s.name + ' ' + s.h : 'RES ' + h; }
 const SEED0 = (Q.get('seed') != null ? +Q.get('seed') : 7) | 0;
 const MUSIC_LOOPS = +(Q.get('loops') || 2);
@@ -886,7 +883,6 @@ muteBtn.addEventListener('click', (e) => { e.stopPropagation(); muted = !muted; 
 musicBtn.addEventListener('click', (e) => { e.stopPropagation(); musicOff = !musicOff; musicBtn.textContent = musicOff ? 'MUSIC OFF' : 'MUSIC ON'; fadeMusic(!musicOff, .35); savePref('snow-walk-music', !musicOff); });
 const speedVal = document.getElementById('speed-val');
 const resBtn = document.getElementById('res');
-const ditherBtn = document.getElementById('dither');
 function setWalkSpeed(v, persist = true) {
   speedTarget = clampSpeed(v);
   if (persist) { try { localStorage.setItem('snow-walk-speed', String(speedTarget)); } catch (e) {} }
@@ -898,15 +894,8 @@ function setInternalRes(h, persist = true) {
   resBtn.textContent = resLabel(internalRes);
   resize();
 }
-function setDither(on, persist = true) {
-  ditherOn = !!on;
-  post.material.uniforms.uDither.value = ditherOn ? 1 : 0;
-  if (persist) savePref('snow-walk-dither', ditherOn);
-  ditherBtn.textContent = ditherOn ? 'DITHER ON' : 'DITHER OFF';
-}
 setWalkSpeed(speedTarget, false);
 setInternalRes(internalRes, false);
-setDither(ditherOn, false);
 document.getElementById('speed-down').addEventListener('click', (e) => { e.stopPropagation(); setWalkSpeed(speedTarget - .1); });
 document.getElementById('speed-up').addEventListener('click', (e) => { e.stopPropagation(); setWalkSpeed(speedTarget + .1); });
 resBtn.addEventListener('click', (e) => {
@@ -914,7 +903,6 @@ resBtn.addEventListener('click', (e) => {
   const i = RES_STEPS.findIndex((s) => s.h > internalRes);
   setInternalRes((RES_STEPS[i >= 0 ? i : 0]).h);
 });
-ditherBtn.addEventListener('click', (e) => { e.stopPropagation(); setDither(!ditherOn); });
 const hud = document.getElementById('hud');
 hud.addEventListener('pointerdown', (e) => e.stopPropagation());
 hud.addEventListener('click', (e) => e.stopPropagation());
@@ -1124,7 +1112,6 @@ window.__walk = {
   start() { beginSession(); return window.__walk.state; },
   setSpeed(v, persist = false) { setWalkSpeed(v, persist); },
   setRes(h, persist = false) { setInternalRes(h, persist); },
-  setDither(on, persist = false) { setDither(on, persist); },
   get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', tap: getComputedStyle(tap).display !== 'none', rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
