@@ -41,9 +41,10 @@
     <span id="speed-val">SPEED 0.9</span>
     <button type="button" id="speed-up" aria-label="faster">+</button>
   </div>
-  <button type="button" id="res">PIXEL 270</button>
+  <button type="button" id="res">SHARP 540</button>
   <button type="button" id="music">MUSIC ON</button>
   <button type="button" id="mute">SOUND ON</button>
+  <button type="button" id="pause">PAUSE</button>
   <button type="button" id="quit">QUIT</button>
 </div>
 <div id="hint">FLICK UP TO WALK</div>
@@ -59,13 +60,14 @@ const FLAKES = Q.has('flakes') ? +Q.get('flakes') : (MOBILE ? 700 : 1500);
 const T0 = +Q.get('t') || 0;
 const STEP = 0.72;
 const SPEED_MIN = .4, SPEED_MAX = 1.6, SPEED_DEFAULT = .9;
-const RES_STEPS = [{ h: 270, name: 'PIXEL' }, { h: 360, name: 'MEDIUM' }, { h: 540, name: 'SHARP' }];
+const RES_STEPS = [{ h: 270, name: 'PIXEL' }, { h: 360, name: 'MEDIUM' }, { h: 540, name: 'SHARP' }, { h: 720, name: 'ULTRA' }];
+const RES_DEFAULT = 540, RES_PREF = 'snow-walk-res-2';
 const numPref = (k, fallback) => { try { const v = localStorage.getItem(k); if (v != null && isFinite(+v)) return +v; } catch (e) {} return fallback; };
 const clampSpeed = (v) => Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(v * 10) / 10));
 const loadSpeed = () => Q.has('speed') ? clampSpeed(+Q.get('speed')) : clampSpeed(numPref('snow-walk-speed', SPEED_DEFAULT));
 const loadRes = () => {
-  const raw = Q.has('res') ? +Q.get('res') : numPref('snow-walk-res', 270);
-  return Math.max(90, Math.min(1080, raw || 270));
+  const raw = Q.has('res') ? +Q.get('res') : numPref(RES_PREF, RES_DEFAULT);
+  return Math.max(90, Math.min(1080, raw || RES_DEFAULT));
 };
 let speedTarget = loadSpeed(), speed = speedTarget;
 let internalRes = loadRes();
@@ -113,11 +115,6 @@ const rep = (t, x, y) => { const n = t.clone(); n.needsUpdate = true; n.repeat.s
 const speckle = (g, w, h, cols, n, s = 2) => { for (let i = 0; i < n; i++) { g.fillStyle = cols[(rng() * cols.length) | 0]; g.fillRect(rng() * w, rng() * h, s, s); } };
 
 const snowTex = ct(mk(128, 128, (g, w, h) => { g.fillStyle = '#c4cfea'; g.fillRect(0, 0, w, h); speckle(g, w, h, ['#e2eaff', '#b0bddc', '#d4def5'], 1100); }), { repeat: true });
-const pathCanvas = mk(128, 256, (g, w, h) => {
-  g.fillStyle = '#8f9bbd'; g.fillRect(0, 0, w, h); speckle(g, w, h, ['#7d89ac', '#a3aecb', '#6f7a9d'], 900);
-});
-const pathTex = ct(pathCanvas, { repeat: true });
-if (Q.has('debug')) window.__pathCanvas = pathCanvas;
 function strokeSole(g, L, W, left) {
   const m = left ? 1 : -1, toe = L * .48, heel = L * .5, ball = W * .5, waistM = W * .2, waistL = W * .34, hw = W * .4;
   g.beginPath();
@@ -156,18 +153,18 @@ function facade(v) {
   const map = mk(256, 256, (g) => {
     const wood = ['#43301f', '#3a2a1c', '#4d3822'][v];
     g.fillStyle = wood; g.fillRect(0, 0, 256, 256);
-    for (let y = 0; y < 128; y += 7) { g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(0, y, 256, 1); }
-    for (let x = 0; x < 256; x += 10) { g.fillStyle = 'rgba(0,0,0,.3)'; g.fillRect(x, 134, 1, 122); }
+    for (let y = 0; y < 128; y += 10) { g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(0, y, 256, 2); }
+    for (let x = 0; x < 256; x += 16) { g.fillStyle = 'rgba(0,0,0,.3)'; g.fillRect(x, 134, 2, 122); }
     speckle(g, 256, 256, ['#2c2014', '#5a4229'], 500);
     g.fillStyle = '#1e140c'; g.fillRect(0, 122, 256, 12);
     const win = (x, y, w, h, on) => {
       g.fillStyle = '#1a110a'; g.fillRect(x - 4, y - 4, w + 8, h + 8);
       g.fillStyle = on ? '#ffc878' : '#232b3a'; g.fillRect(x, y, w, h);
-      g.fillStyle = '#1a110a'; for (let i = 1; i < 4; i++) g.fillRect(x + i * w / 4, y, 2, h); g.fillRect(x, y + h / 2, w, 2);
+      g.fillStyle = '#1a110a'; for (let i = 1; i < 4; i++) g.fillRect(x + i * w / 4 - 2, y, 5, h); g.fillRect(x, y + h / 2 - 2, w, 5);
       if (on) lit.push([x, y, w, h]);
     };
-    if (v === 0) { win(150, 30, 80, 66, rng() < .6); win(24, 160, 70, 70, false); g.fillStyle = '#1a110a'; g.fillRect(130, 150, 100, 106); g.fillStyle = '#b8a27a'; g.fillRect(136, 156, 88, 100); g.fillStyle = '#1a110a'; for (let i = 1; i < 5; i++) g.fillRect(136 + i * 17.6, 156, 2, 100); for (let i = 1; i < 6; i++) g.fillRect(136, 156 + i * 16.6, 88, 2); lit.push([136, 156, 88, 100]); }
-    if (v === 1) { win(40, 28, 70, 70, false); win(160, 28, 70, 70, rng() < .5); g.fillStyle = '#5b626c'; g.fillRect(24, 150, 208, 106); for (let y = 150; y < 256; y += 8) { g.fillStyle = '#454b54'; g.fillRect(24, y, 208, 2); } }
+    if (v === 0) { win(150, 30, 80, 66, rng() < .6); win(24, 160, 70, 70, false); g.fillStyle = '#1a110a'; g.fillRect(130, 150, 100, 106); g.fillStyle = '#b8a27a'; g.fillRect(136, 156, 88, 100); g.fillStyle = '#1a110a'; for (let i = 1; i < 5; i++) g.fillRect(136 + i * 17.6 - 2, 156, 5, 100); for (let i = 1; i < 6; i++) g.fillRect(136, 156 + i * 16.6 - 2, 88, 5); lit.push([136, 156, 88, 100]); }
+    if (v === 1) { win(40, 28, 70, 70, false); win(160, 28, 70, 70, rng() < .5); g.fillStyle = '#5b626c'; g.fillRect(24, 150, 208, 106); for (let y = 150; y < 256; y += 12) { g.fillStyle = '#454b54'; g.fillRect(24, y, 208, 4); } }
     if (v === 2) { g.fillStyle = '#b9b3a4'; g.fillRect(0, 0, 256, 120); speckle(g, 256, 120, ['#a29c8f', '#c7c1b3'], 300); g.fillStyle = '#1e140c'; g.fillRect(0, 0, 256, 6); g.fillRect(0, 60, 256, 4); g.fillRect(122, 0, 8, 120); win(30, 22, 70, 60, rng() < .5); win(160, 22, 70, 60, false); win(20, 160, 60, 56, true); win(170, 160, 60, 56, false); }
   });
   const emis = mk(256, 256, (g) => { g.fillStyle = '#000'; g.fillRect(0, 0, 256, 256); g.fillStyle = '#ffc070'; for (const r of lit) g.fillRect(...r); });
@@ -203,8 +200,6 @@ const pipeMat = new THREE.MeshLambertMaterial({ color: 0x555b66 });
 const acFaceMat = new THREE.MeshLambertMaterial({ map: acTex });
 const lampHeadMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
 const crateMat = new THREE.MeshLambertMaterial({ color: 0x6a4a2a });
-const wireMat = new THREE.LineBasicMaterial({ color: 0x0a0c14 });
-const pathRibbonMat = new THREE.MeshLambertMaterial({ map: pathTex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
 const printMat = new THREE.MeshLambertMaterial({
   map: printTex, transparent: true, depthWrite: false, alphaTest: .08,
   polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6, side: THREE.DoubleSide,
@@ -284,7 +279,7 @@ function addLamp(g, pos, col, intensity, halo, haloOp, power, lamps, lights) {
 function addAc(g, at, rotY, s, y) {
   const m = new THREE.Mesh(geoBox, [pipeMat, pipeMat, pipeMat, pipeMat, acFaceMat, pipeMat]); m.scale.set(.9, .6, .35);
   const p = at(s, .24, y); m.position.copy(p); m.rotation.y = rotY; g.add(m);
-  const cap = meshBox(snowMat, .92, .12, .32); cap.position.copy(p).setY(p.y + .35); cap.rotation.y = rotY; g.add(cap);
+  const cap = meshBox(snowMat, .92, .12, .32); cap.position.copy(p).setY(p.y + .3 + .06 - .008); cap.rotation.y = rotY; g.add(cap);
   const pipe = meshCyl(pipeMat, .03, 1.4); pipe.position.copy(at(s + .5, .06, y - .6)); g.add(pipe);
 }
 function addCrate(g, at, rotY, s, size, rng) {
@@ -299,17 +294,32 @@ function addPipeH(g, at, rotY, s0, s1, y, r = .04) {
   const m = meshCyl(pipeMat, r, Math.abs(s1 - s0)); m.position.copy(at((s0 + s1) / 2, .08, y)); m.rotation.set(0, rotY, Math.PI / 2); g.add(m);
 }
 function addWire(g, a, b, sag, uniqueGeos) {
-  const pts = []; for (let i = 0; i <= 12; i++) { const k = i / 12; pts.push(new THREE.Vector3().lerpVectors(a, b, k).add(new THREE.Vector3(0, -Math.sin(k * Math.PI) * sag, 0))); }
-  const geo = new THREE.BufferGeometry().setFromPoints(pts); uniqueGeos.push(geo); g.add(new THREE.Line(geo, wireMat));
+  const pts = []; for (let i = 0; i <= 8; i++) { const k = i / 8; pts.push(new THREE.Vector3().lerpVectors(a, b, k).add(new THREE.Vector3(0, -Math.sin(k * Math.PI) * sag, 0))); }
+  const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3();
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = pts[i].distanceTo(pts[i + 1]); if (len < .02) continue;
+    const m = meshCyl(darkMat, .028, len);
+    m.position.copy(pts[i]).add(pts[i + 1]).multiplyScalar(.5);
+    dir.copy(pts[i + 1]).sub(pts[i]).normalize();
+    m.quaternion.setFromUnitVectors(up, dir);
+    g.add(m);
+  }
 }
-function addSign(g, def, pos, rotY, lamps, lights, project = .35) {
+function addSign(g, def, pos, rotY, lamps, lights) {
   if (def.lantern) {
-    const mats = [matFor(def.tex), matFor(def.tex), darkMat, darkMat, matFor(def.tex), matFor(def.tex)];
-    const m = new THREE.Mesh(geoBox, mats); m.scale.set(.5, 1, .5); m.position.copy(pos); g.add(m);
-    const rod = meshBox(darkMat, .02, .9, .02); rod.position.set(pos.x, pos.y + .95, pos.z); g.add(rod);
+    const sm = matFor(def.tex);
+    const m = new THREE.Mesh(geoBox, [sm, sm, darkMat, darkMat, sm, sm]); m.scale.set(.5, 1, .5); m.position.copy(pos); g.add(m);
+    const rod = meshBox(darkMat, .04, .9, .04); rod.position.set(pos.x, pos.y + .95, pos.z); g.add(rod);
   } else {
-    const m = new THREE.Mesh(geoPlane, matFor(def.tex)); m.scale.set(def.w, def.h, 1); m.position.copy(pos); m.rotation.y = rotY; g.add(m);
-    if (!def.flat) { const arm = meshBox(darkMat, .4, .06, .06); arm.position.set(pos.x, pos.y + def.h * .4, pos.z); arm.rotation.y = rotY; g.add(arm); }
+    const thick = def.flat ? .05 : .08, sm = matFor(def.tex);
+    const m = new THREE.Mesh(geoBox, [darkMat, darkMat, darkMat, darkMat, sm, sm]);
+    m.scale.set(def.w, def.h, thick); m.position.copy(pos); m.rotation.y = rotY; g.add(m);
+    if (!def.flat) {
+      const armLen = .55, fx = Math.sin(rotY), fz = Math.cos(rotY);
+      const arm = meshBox(darkMat, .06, .06, armLen);
+      arm.position.set(pos.x - fx * (thick / 2 + armLen / 2), pos.y + def.h * .4, pos.z - fz * (thick / 2 + armLen / 2));
+      arm.rotation.y = rotY; g.add(arm);
+    }
   }
   addLamp(g, pos.clone(), def.col, def.intense, def.halo, .85, def.power, lamps, lights);
 }
@@ -335,7 +345,7 @@ function buildStraight(b, kind) {
     for (let i = 0; i < nChim; i++) {
       const side = rng() < .5 ? -1 : 1, z = 2 + rng() * (L - 4), x = side * (W / 2 + .5);
       const ch = meshBox(darkMat, 1, 1.6, 1); ch.position.set(x, 7.1, z); g.add(ch);
-      const cap = meshBox(snowMat, 1.2, .3, 1.2); cap.position.set(x, 8, z); g.add(cap);
+      const cap = meshBox(snowMat, 1.2, .3, 1.2); cap.position.set(x, 7.9 + .15 - .008, z); g.add(cap);
     }
   }
   const ox = alley ? 0 : .9;
@@ -354,9 +364,9 @@ function buildStraight(b, kind) {
   } else {
     // street lamps on the right
     for (const z of [L * .28, L * .72]) {
-      const post = meshBox(darkMat, .12, 4.4, .12); post.position.set(W / 2 - .7, 2.2, z); g.add(post);
+      const post = meshBox(darkMat, .16, 4.4, .16); post.position.set(W / 2 - .7, 2.2, z); g.add(post);
       const head = meshBox(lampHeadMat, .5, .3, .5); head.position.set(W / 2 - .7, 4.5, z); g.add(head);
-      const cap = meshBox(snowMat, .7, .12, .7); cap.position.set(W / 2 - .7, 4.8, z); g.add(cap);
+      const cap = meshBox(snowMat, .72, .14, .72); cap.position.set(W / 2 - .7, 4.5 + .15 + .07 - .008, z); g.add(cap);
       addLamp(g, new THREE.Vector3(W / 2 - .7, 4.4, z), 0xffb060, 30, 3.2, .85, 2.2, lamps, lights);
     }
     if (rng() < .7) {
@@ -621,15 +631,6 @@ function updateLights() {
   for (const l of lampRefs) l.obj.visible = keep.has(l) && l.pos.distanceToSquared(cam) < 40 * 40;
 }
 
-const RIB_N = 160;
-const ribPos = new Float32Array((RIB_N + 1) * 2 * 3), ribUv = new Float32Array((RIB_N + 1) * 2 * 2), ribIdx = [];
-for (let i = 0; i < RIB_N; i++) ribIdx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
-const ribGeo = new THREE.BufferGeometry();
-ribGeo.setAttribute('position', new THREE.BufferAttribute(ribPos, 3));
-ribGeo.setAttribute('uv', new THREE.BufferAttribute(ribUv, 2));
-ribGeo.setIndex(ribIdx);
-const ribMesh = new THREE.Mesh(ribGeo, pathRibbonMat); ribMesh.frustumCulled = false; scene.add(ribMesh);
-
 const PRINT_MAX = 56, PRINT_FADE = 16, PRINT_KILL = 26;
 const printGeo = new THREE.PlaneGeometry(1, 1);
 const printFadeArr = new Float32Array(PRINT_MAX).fill(0);
@@ -696,19 +697,7 @@ function rebasePrints(ox, oz) {
   printMesh.instanceMatrix.needsUpdate = true;
 }
 
-function updateRibbon(dist) {
-  const d0 = Math.max(samples.length ? samples[0].dist : 0, dist - 42);
-  const d1 = Math.min(pathEnd, Math.max(d0 + 1, dist + 36));
-  for (let i = 0; i <= RIB_N; i++) {
-    const d = d0 + (d1 - d0) * (i / RIB_N);
-    const { p, t } = samplePath(d);
-    ribPos[i * 6]     = p.x - t.z * .5; ribPos[i * 6 + 1] = .02; ribPos[i * 6 + 2] = p.z + t.x * .5;
-    ribPos[i * 6 + 3] = p.x + t.z * .5; ribPos[i * 6 + 4] = .02; ribPos[i * 6 + 5] = p.z - t.x * .5;
-    ribUv[i * 4] = 0; ribUv[i * 4 + 1] = d / 2.4; ribUv[i * 4 + 2] = 1; ribUv[i * 4 + 3] = d / 2.4;
-  }
-  ribGeo.attributes.position.needsUpdate = true; ribGeo.attributes.uv.needsUpdate = true;
-  ribGeo.computeVertexNormals(); ribGeo.computeBoundingSphere();
-}
+function updateRibbon(dist) {}
 
 function ensureWorld(dist) {
   while (pathEnd < dist + LOOK_AHEAD) spawnBlock();
@@ -971,7 +960,7 @@ function setWalkSpeed(v, persist = true) {
 }
 function setInternalRes(h, persist = true) {
   internalRes = Math.max(90, Math.min(1080, h | 0));
-  if (persist) { try { localStorage.setItem('snow-walk-res', String(internalRes)); } catch (e) {} }
+  if (persist) { try { localStorage.setItem(RES_PREF, String(internalRes)); } catch (e) {} }
   resBtn.textContent = resLabel(internalRes);
   resize();
 }
@@ -1003,7 +992,11 @@ const hint = document.getElementById('hint');
 const guide = document.getElementById('guide');
 const GUIDE_KEY = 'snow-walk-look-hint-2', GUIDE_SEC = 4;
 let guideAge = null;
-function updateHint() { hint.style.display = (session && userPaused && !quitting) ? 'block' : 'none'; }
+const pauseBtn = document.getElementById('pause');
+function updateHint() {
+  hint.style.display = (session && userPaused && !quitting) ? 'block' : 'none';
+  pauseBtn.textContent = (session && userPaused && !quitting) ? 'GO' : 'PAUSE';
+}
 function hideGuide() { guide.style.display = 'none'; guide.style.opacity = '0'; guideAge = null; }
 function maybeShowGuide() {
   try { if (localStorage.getItem(GUIDE_KEY)) return; localStorage.setItem(GUIDE_KEY, '1'); } catch (e) {}
@@ -1230,6 +1223,12 @@ renderer.setAnimationLoop(() => {
 });
 
 document.getElementById('quit').addEventListener('click', (e) => { e.stopPropagation(); beginQuit(); });
+pauseBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!session || quitting) return;
+  if (userPaused) requestGo();
+  else setUserPaused(true);
+});
 
 const canvasEl = renderer.domElement;
 function onPtrDown(e) {
@@ -1345,6 +1344,44 @@ window.__walk = {
   start() { beginSession(); return window.__walk.state; },
   setSpeed(v, persist = false) { setWalkSpeed(v, persist); },
   setRes(h, persist = false) { setInternalRes(h, persist); },
+  signs() {
+    const out = [];
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+      if (!mat || !mat.isMeshBasicMaterial || !mat.map) return;
+      const w = o.scale.x, h = o.scale.y;
+      let kind = 'unk';
+      if (Math.abs(w - 1.5) < .01 && Math.abs(h - .75) < .01) kind = 'inn';
+      else if (Math.abs(w - 1.7) < .01 && Math.abs(h - .85) < .01) kind = 'bar';
+      else if (Math.abs(w - .5) < .01 && Math.abs(h - 2) < .01) kind = 'open';
+      else if (Math.abs(w - .45) < .01 && Math.abs(h - 1.5) < .01) kind = 'tea/sake';
+      else if (Math.abs(w - 1.1) < .01 && Math.abs(h - .55) < .01) kind = 'plaque/exit';
+      else if (Math.abs(w - .5) < .01 && Math.abs(h - 1) < .01) kind = 'book';
+      const wp = new THREE.Vector3(); o.getWorldPosition(wp);
+      const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
+      const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
+      const rel = wp.clone().sub(camera.position);
+      const along = rel.dot(fwd), side = rel.dot(right);
+      out.push({ kind, w, h, world: [+wp.x.toFixed(2), +wp.y.toFixed(2), +wp.z.toFixed(2)], along: +along.toFixed(2), side: +side.toFixed(2), hand: side >= 0 ? 'R' : 'L', distCam: +rel.length().toFixed(2) });
+    });
+    return out;
+  },
+  lamps() {
+    const out = [];
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+      const s = o.scale;
+      if (!(mat && mat.isMeshBasicMaterial && !mat.map && Math.abs(s.x - .5) < .01 && Math.abs(s.y - .3) < .01)) return;
+      const wp = new THREE.Vector3(); o.getWorldPosition(wp);
+      const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
+      const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
+      const rel = wp.clone().sub(camera.position);
+      out.push({ world: [+wp.x.toFixed(2), +wp.y.toFixed(2), +wp.z.toFixed(2)], along: +rel.dot(fwd).toFixed(2), side: +rel.dot(right).toFixed(2) });
+    });
+    return out;
+  },
   get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', hintText: hint.textContent, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
