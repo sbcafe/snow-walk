@@ -1,0 +1,1028 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Snow Alley</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #tap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;
+       color:#d8f0ff;font:600 22px/1.6 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.25em;background:rgba(4,8,22,.5);text-shadow:0 0 12px #4af}
+  #tap small{display:block;font-size:12px;letter-spacing:.15em;opacity:.7}
+  #hud{position:fixed;top:8px;right:8px;z-index:2;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;
+       gap:6px;max-width:min(100vw - 16px, 440px);pointer-events:none}
+  #hud button,.speed{pointer-events:auto;padding:7px 9px;border:1px solid #6ac;border-radius:4px;background:rgba(4,8,22,.65);
+        color:#bde;font:600 11px/1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.08em;cursor:pointer;
+        -webkit-tap-highlight-color:transparent}
+  .speed{display:flex;align-items:center;padding:0;gap:0}
+  .speed button{border:0;background:transparent;padding:7px 10px;min-width:28px}
+  #speed-val{padding:0 2px;min-width:6.2em;text-align:center;font:600 11px/1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.08em;color:#bde}
+  @media (max-width:480px){
+    #hud{top:max(6px,env(safe-area-inset-top));right:6px;gap:5px;max-width:calc(100vw - 12px)}
+    #hud button,.speed button,#speed-val{font-size:10px;padding:6px 7px;letter-spacing:.06em}
+    .speed button{padding:6px 9px}
+  }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+</head>
+<body>
+<div id="tap"><div>TAP TO WALK<small>sound · music · speed · ?res= ?seed= ?t=</small></div></div>
+<div id="hud">
+  <div class="speed" id="speed">
+    <button type="button" id="speed-down" aria-label="slower">-</button>
+    <span id="speed-val">SPEED 0.9</span>
+    <button type="button" id="speed-up" aria-label="faster">+</button>
+  </div>
+  <button type="button" id="res">PIXEL 270</button>
+  <button type="button" id="dither">DITHER ON</button>
+  <button type="button" id="music">MUSIC ON</button>
+  <button type="button" id="mute">SOUND ON</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- options ----------
+const Q = new URLSearchParams(location.search);
+const MOBILE = matchMedia('(pointer:coarse)').matches || /Mobi|Android|iPhone/.test(navigator.userAgent);
+const PAL = +Q.get('pal') || 8;
+const FLAKES = Q.has('flakes') ? +Q.get('flakes') : (MOBILE ? 700 : 1500);
+const T0 = +Q.get('t') || 0;
+const STEP = 0.72;
+const SPEED_MIN = .4, SPEED_MAX = 1.6, SPEED_DEFAULT = .9;
+const RES_STEPS = [{ h: 270, name: 'PIXEL' }, { h: 360, name: 'MEDIUM' }, { h: 540, name: 'SHARP' }];
+const numPref = (k, fallback) => { try { const v = localStorage.getItem(k); if (v != null && isFinite(+v)) return +v; } catch (e) {} return fallback; };
+const clampSpeed = (v) => Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(v * 10) / 10));
+const loadSpeed = () => Q.has('speed') ? clampSpeed(+Q.get('speed')) : clampSpeed(numPref('snow-walk-speed', SPEED_DEFAULT));
+const loadRes = () => {
+  const raw = Q.has('res') ? +Q.get('res') : numPref('snow-walk-res', 270);
+  return Math.max(90, Math.min(1080, raw || 270));
+};
+const loadDither = () => Q.has('nodither') ? false : prefLoad('snow-walk-dither', true);
+function prefLoad(k, on) { try { const v = localStorage.getItem(k); if (v === 'off') return false; if (v === 'on') return true; } catch (e) {} return on; }
+let speedTarget = loadSpeed(), speed = speedTarget;
+let internalRes = loadRes();
+let ditherOn = loadDither();
+function resLabel(h) { const s = RES_STEPS.find((x) => x.h === h); return s ? s.name + ' ' + s.h : 'RES ' + h; }
+const SEED0 = (Q.get('seed') != null ? +Q.get('seed') : 7) | 0;
+const MUSIC_LOOPS = +(Q.get('loops') || 2);
+const MUSIC_XF = +(Q.get('xf') || 4);
+const FOG = 0x1b2447, FOG_BASE = 0.03, FOG_HEAVY = 0.042;
+const START = 4, LOOK_AHEAD = 70, KEEP_BEHIND = 22, REBASE_R = 120, MAX_LIGHTS = 8;
+
+function makeRng(s0) {
+  let s = s0 | 0;
+  return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+const rng = makeRng(SEED0);
+const rngFor = (id) => makeRng(SEED0 + Math.imul((id + 1) | 0, 0x9E3779B9));
+
+// ---------- renderer / low-res target ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+document.body.prepend(renderer.domElement);
+const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+
+const rt = new THREE.WebGLRenderTarget(480, 270, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true });
+rt.texture.colorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(FOG);
+scene.fog = new THREE.FogExp2(FOG, FOG_BASE);
+const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.25, 90);
+
+// ---------- canvas texture helpers ----------
+const mk = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return c; };
+function ct(c, { repeat = false, srgb = true } = {}) {
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.magFilter = THREE.NearestFilter; t.anisotropy = maxAniso;
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+const rep = (t, x, y) => { const n = t.clone(); n.needsUpdate = true; n.repeat.set(x, y); return n; };
+const speckle = (g, w, h, cols, n, s = 2) => { for (let i = 0; i < n; i++) { g.fillStyle = cols[(rng() * cols.length) | 0]; g.fillRect(rng() * w, rng() * h, s, s); } };
+
+const snowTex = ct(mk(128, 128, (g, w, h) => { g.fillStyle = '#c4cfea'; g.fillRect(0, 0, w, h); speckle(g, w, h, ['#e2eaff', '#b0bddc', '#d4def5'], 1100); }), { repeat: true });
+const pathCanvas = mk(128, 256, (g, w, h) => {
+  g.fillStyle = '#8f9bbd'; g.fillRect(0, 0, w, h); speckle(g, w, h, ['#7d89ac', '#a3aecb', '#6f7a9d'], 900);
+  const saved = makeRng(31);
+  const r = saved;
+  const sole = (L, W, left) => {
+    const m = left ? 1 : -1, toe = L * .48, heel = L * .5, ball = W * .5, waistM = W * .2, waistL = W * .34, hw = W * .4;
+    g.beginPath();
+    g.moveTo(-hw, L * .14);
+    g.quadraticCurveTo(-hw, heel * .82, -hw * .4, heel);
+    g.quadraticCurveTo(0, heel + L * .03, hw * .4, heel);
+    g.quadraticCurveTo(hw, heel * .82, hw, L * .14);
+    g.quadraticCurveTo(m > 0 ? waistM : waistL, 0, ball, -L * .1);
+    g.quadraticCurveTo(ball * .95, -toe * .72, 0, -toe);
+    g.quadraticCurveTo(-ball * .95, -toe * .72, -ball, -L * .1);
+    g.quadraticCurveTo(m > 0 ? -waistL : -waistM, 0, -hw, L * .14);
+    g.closePath();
+  };
+  for (let i = 0; i < 4; i++) {
+    const left = i % 2 === 0;
+    const cx = (left ? 50 : 78) + (r() - .5) * 4;
+    const cy = h - 36 - i * 64 + (r() - .5) * 5;
+    const ang = (left ? -1 : 1) * (.16 + r() * .08);
+    const L = 44 + r() * 5, W = 17 + r() * 2.5;
+    g.save(); g.translate(cx, cy); g.rotate(ang);
+    g.fillStyle = 'rgba(72,82,112,.4)'; sole(L + 5, W + 4, left); g.fill();
+    g.fillStyle = '#5a668c'; sole(L, W, left); g.fill();
+    g.fillStyle = 'rgba(48,56,80,.55)'; sole(L * .7, W * .55, left); g.fill();
+    g.fillStyle = 'rgba(40,48,70,.75)'; g.beginPath(); g.ellipse(0, L * .32, W * .32, L * .15, 0, 0, 7); g.fill();
+    g.strokeStyle = 'rgba(36,44,66,.65)'; g.lineWidth = 1.25; sole(L, W, left); g.stroke();
+    g.restore();
+  }
+});
+const pathTex = ct(pathCanvas, { repeat: true });
+if (Q.has('debug')) window.__pathCanvas = pathCanvas;
+const glowTex = ct(mk(64, 64, (g) => { const r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(.25, 'rgba(255,255,255,.45)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); }));
+const ghostTex = ct(mk(64, 64, (g) => { const r = g.createRadialGradient(32, 32, 0, 32, 32, 30); r.addColorStop(0, 'rgba(255,255,255,.5)'); r.addColorStop(.7, 'rgba(255,255,255,.25)'); r.addColorStop(.85, 'rgba(255,255,255,.9)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); }));
+const acTex = ct(mk(64, 64, (g) => {
+  g.fillStyle = '#8c929c'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#4a4f58'; g.beginPath(); g.arc(32, 32, 24, 0, 7); g.fill();
+  g.strokeStyle = '#a2a8b2'; g.lineWidth = 2; for (const rr of [6, 12, 18, 23]) { g.beginPath(); g.arc(32, 32, rr, 0, 7); g.stroke(); }
+  g.fillStyle = '#6a707a'; g.fillRect(29, 6, 6, 52);
+}));
+
+function facade(v) {
+  const lit = [];
+  const map = mk(256, 256, (g) => {
+    const wood = ['#43301f', '#3a2a1c', '#4d3822'][v];
+    g.fillStyle = wood; g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 128; y += 7) { g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(0, y, 256, 1); }
+    for (let x = 0; x < 256; x += 10) { g.fillStyle = 'rgba(0,0,0,.3)'; g.fillRect(x, 134, 1, 122); }
+    speckle(g, 256, 256, ['#2c2014', '#5a4229'], 500);
+    g.fillStyle = '#1e140c'; g.fillRect(0, 122, 256, 12);
+    const win = (x, y, w, h, on) => {
+      g.fillStyle = '#1a110a'; g.fillRect(x - 4, y - 4, w + 8, h + 8);
+      g.fillStyle = on ? '#ffc878' : '#232b3a'; g.fillRect(x, y, w, h);
+      g.fillStyle = '#1a110a'; for (let i = 1; i < 4; i++) g.fillRect(x + i * w / 4, y, 2, h); g.fillRect(x, y + h / 2, w, 2);
+      if (on) lit.push([x, y, w, h]);
+    };
+    if (v === 0) { win(150, 30, 80, 66, rng() < .6); win(24, 160, 70, 70, false); g.fillStyle = '#1a110a'; g.fillRect(130, 150, 100, 106); g.fillStyle = '#b8a27a'; g.fillRect(136, 156, 88, 100); g.fillStyle = '#1a110a'; for (let i = 1; i < 5; i++) g.fillRect(136 + i * 17.6, 156, 2, 100); for (let i = 1; i < 6; i++) g.fillRect(136, 156 + i * 16.6, 88, 2); lit.push([136, 156, 88, 100]); }
+    if (v === 1) { win(40, 28, 70, 70, false); win(160, 28, 70, 70, rng() < .5); g.fillStyle = '#5b626c'; g.fillRect(24, 150, 208, 106); for (let y = 150; y < 256; y += 8) { g.fillStyle = '#454b54'; g.fillRect(24, y, 208, 2); } }
+    if (v === 2) { g.fillStyle = '#b9b3a4'; g.fillRect(0, 0, 256, 120); speckle(g, 256, 120, ['#a29c8f', '#c7c1b3'], 300); g.fillStyle = '#1e140c'; g.fillRect(0, 0, 256, 6); g.fillRect(0, 60, 256, 4); g.fillRect(122, 0, 8, 120); win(30, 22, 70, 60, rng() < .5); win(160, 22, 70, 60, false); win(20, 160, 60, 56, true); win(170, 160, 60, 56, false); }
+  });
+  const emis = mk(256, 256, (g) => { g.fillStyle = '#000'; g.fillRect(0, 0, 256, 256); g.fillStyle = '#ffc070'; for (const r of lit) g.fillRect(...r); });
+  return [ct(map, { repeat: true }), ct(emis, { repeat: true })];
+}
+const facadeMats = [0, 1, 2].map((v) => { const [m, e] = facade(v); return new THREE.MeshLambertMaterial({ map: m, emissiveMap: e, emissive: 0xffffff, emissiveIntensity: .85 }); });
+
+// ---------- sign pool (fictional / generic words only) ----------
+const JP = '"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans CJK JP","Yu Gothic","Meiryo",sans-serif';
+function neon(g, col, blur) { g.shadowColor = col; g.shadowBlur = blur; }
+function signBoard(w, h, bg, glow, stroke, draw) {
+  return ct(mk(w, h, (g) => { g.fillStyle = bg; g.fillRect(0, 0, w, h); neon(g, glow, 10); g.strokeStyle = stroke; g.lineWidth = Math.max(3, w / 40); g.strokeRect(4, 4, w - 8, h - 8); draw(g, w, h); }));
+}
+const signs = {
+  bar: { tex: signBoard(256, 128, '#050c30', '#3a8cff', '#5aa8ff', (g) => { g.fillStyle = '#7fc0ff'; g.beginPath(); for (let i = 0; i < 10; i++) { const r = i % 2 ? 17 : 40, a = -Math.PI / 2 + i * Math.PI / 5; g.lineTo(64 + Math.cos(a) * r, 66 + Math.sin(a) * r); } g.fill(); g.font = `700 54px ${JP}`; g.textBaseline = 'middle'; g.fillStyle = '#d8ecff'; g.fillText('BAR', 118, 68); }), w: 1.7, h: .85, col: 0x3d86ff, power: 3, intense: 38, halo: 3.6 },
+  open: { tex: signBoard(64, 256, '#2a0505', '#ff2a1a', '#ff4030', (g) => { g.fillStyle = '#ffd8cc'; g.font = `700 44px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; [...'営業中'].forEach((c, i) => g.fillText(c, 32, 52 + i * 70)); }), w: .5, h: 2, col: 0xff3a1e, power: 2, intense: 7, halo: 2.8 },
+  book: { tex: signBoard(64, 128, '#c4160f', '#ff6a40', '#ff8a60', (g) => { g.fillStyle = '#ff6a40'; for (let y = 8; y < 128; y += 20) g.fillRect(0, y, 64, 2); g.fillStyle = '#fff2d8'; g.font = `700 24px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; [...'予約受付'].forEach((c, i) => g.fillText(c, 32, 16 + i * 31)); }), w: .5, h: 1, col: 0xff4020, power: 2.2, intense: 8, halo: 2.4, lantern: true },
+  plaque: { tex: signBoard(128, 64, '#12100a', '#ffd060', '#ffd060', (g) => { g.fillStyle = '#ffeaa8'; g.font = `700 30px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('営業中', 64, 34); }), w: 1.1, h: .55, col: 0xffd060, power: 1, intense: 5, halo: 1.4, flat: true },
+  exit: { tex: signBoard(128, 64, '#04200f', '#40ff90', '#40ff90', (g) => { g.fillStyle = '#c8ffe0'; g.font = `700 32px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('出口', 64, 34); }), w: 1.1, h: .55, col: 0x40ff90, power: 1.4, intense: 7, halo: 1.6, flat: true },
+  inn: { tex: signBoard(256, 128, '#1a0a08', '#ff8a40', '#ffb080', (g) => { g.fillStyle = '#ffe0c0'; g.font = `700 58px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('INN', 128, 68); }), w: 1.5, h: .75, col: 0xff8a40, power: 2.4, intense: 22, halo: 3 },
+  tea: { tex: signBoard(64, 200, '#0c1a10', '#70ffb0', '#a0ffd0', (g) => { g.fillStyle = '#e8ffe8'; g.font = `700 36px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; [...'喫茶'].forEach((c, i) => g.fillText(c, 32, 55 + i * 90)); }), w: .45, h: 1.5, col: 0x50ff90, power: 1.8, intense: 8, halo: 2.4 },
+  sake: { tex: signBoard(64, 200, '#140808', '#ff5060', '#ff8090', (g) => { g.fillStyle = '#ffd0d0'; g.font = `700 40px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; [...'食堂'].forEach((c, i) => g.fillText(c, 32, 55 + i * 90)); }), w: .45, h: 1.5, col: 0xff5060, power: 1.8, intense: 8, halo: 2.4 },
+};
+const SIGN_LIST = Object.values(signs);
+const signMat = (tex) => new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+const signMats = new Map();
+const matFor = (tex) => { if (!signMats.has(tex)) signMats.set(tex, signMat(tex)); return signMats.get(tex); };
+
+// ---------- shared materials / geometries ----------
+const snowMat = new THREE.MeshLambertMaterial({ color: 0xe8efff, flatShading: true });
+const darkMat = new THREE.MeshLambertMaterial({ color: 0x2a2018 });
+const pipeMat = new THREE.MeshLambertMaterial({ color: 0x555b66 });
+const acFaceMat = new THREE.MeshLambertMaterial({ map: acTex });
+const lampHeadMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+const crateMat = new THREE.MeshLambertMaterial({ color: 0x6a4a2a });
+const wireMat = new THREE.LineBasicMaterial({ color: 0x0a0c14 });
+const pathRibbonMat = new THREE.MeshLambertMaterial({ map: pathTex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
+const glowCache = new Map();
+const glowMat = (c, o) => { const k = c + ':' + o; if (!glowCache.has(k)) glowCache.set(k, new THREE.SpriteMaterial({ map: glowTex, color: c, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true })); return glowCache.get(k); };
+
+const geoBox = new THREE.BoxGeometry(1, 1, 1);
+const geoCyl = new THREE.CylinderGeometry(1, 1, 1, 6);
+const geoPlane = new THREE.PlaneGeometry(1, 1);
+const lumpGeo = new THREE.IcosahedronGeometry(1, 1);
+function meshBox(mat, w, h, d) { const m = new THREE.Mesh(geoBox, mat); m.scale.set(w, h, d); return m; }
+function meshCyl(mat, r, h, segs) { const m = new THREE.Mesh(geoCyl, mat); m.scale.set(r, h, r); return m; }
+
+scene.add(new THREE.HemisphereLight(0xa4b2e0, 0x2a3050, 1.35));
+const moon = new THREE.DirectionalLight(0x8090c8, .5); moon.position.set(-3, 8, 5); scene.add(moon);
+
+// ---------- world helpers (local / group space) ----------
+function worldPoint(origin, heading, lx, lz) {
+  const c = Math.cos(heading), s = Math.sin(heading);
+  return new THREE.Vector3(origin.x + lx * c + lz * s, 0, origin.z - lx * s + lz * c);
+}
+function addWall(g, cx, cz, len, nx, nz, tx, tz, rng, lumps, occluders, uniqueGeos, opts = {}) {
+  const { over = .8, bank = .9, bankH = .5, h = 6 } = opts;
+  if (len < .35) return null;
+  const n = new THREE.Vector3(nx, 0, nz).normalize(), t = new THREE.Vector3(tx, 0, tz).normalize();
+  const C = new THREE.Vector3(cx, 0, cz);
+  const at = (s, off, y) => new THREE.Vector3(C.x + t.x * s + n.x * off, y, C.z + t.z * s + n.z * off);
+  const rotY = Math.atan2(n.x, n.z);
+  let s = -len / 2;
+  while (s < len / 2 - 0.01) {
+    let remain = len / 2 - s, w = Math.min([3, 6, 6, 9][(rng() * 4) | 0], remain);
+    if (remain - w > 0 && remain - w < 2) w = remain;
+    const v = (rng() * 3) | 0;
+    const pg = new THREE.PlaneGeometry(w, h); const uv = pg.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * w / 3);
+    uniqueGeos.push(pg);
+    const m = new THREE.Mesh(pg, facadeMats[v]); m.position.copy(at(s + w / 2, 0, h / 2)); m.rotation.y = rotY; g.add(m); occluders.push(m);
+    s += w;
+  }
+  const slab = (hh, d, mat, off, y, L = len) => { const m = meshBox(mat, L, hh, d); m.position.copy(at(0, off, y)); m.rotation.y = rotY; g.add(m); return m; };
+  slab(.25, over, darkMat, over / 2 + .03, h - .1);              // eave sits in front of the facade plane
+  const roof = slab(.55, over * .95, snowMat, over / 2 + .03, h + .3); occluders.push(roof);
+  const wallBox = slab(h, .3, darkMat, -.28, h / 2, Math.max(.25, len - .2)); occluders.push(wallBox); // back-box clear of the facade
+  slab(bankH * .5, bank, snowMat, bank / 2, bankH * .25 - .02);  // bank bottom slightly below the ground
+  for (let q = -len / 2 + .4; q < len / 2; q += .55 + rng() * .4) {
+    const p = at(q, bank * (.3 + rng() * .3), bankH * (.3 + rng() * .25));
+    lumps.push([p.x, p.y, p.z, .6 + rng() * .4, bankH * (.3 + rng() * .3), bank * (.4 + rng() * .25), rotY + (rng() - .5) * .5]);
+  }
+  for (let i = 0; i < len / 1.6; i++) {
+    const q = at((rng() - .5) * len, over * (.1 + rng() * .8), h + .55), r = .4 + rng() * .4;
+    lumps.push([q.x, q.y, q.z, r * 1.5, r * .45, r * .9, rotY]);
+  }
+  return { at, rotY, n, t };
+}
+function addGround(g, x0, x1, z0, z1, uniqueMats, uniqueTex) {
+  const w = Math.abs(x1 - x0), l = Math.abs(z1 - z0); if (w < .05 || l < .05) return;
+  const tex = rep(snowTex, w / 3, l / 3); uniqueTex.push(tex);
+  const mat = new THREE.MeshLambertMaterial({ map: tex }); uniqueMats.push(mat);
+  const m = new THREE.Mesh(geoPlane, mat); m.rotation.x = -Math.PI / 2; m.scale.set(w, l, 1);
+  m.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2); g.add(m);
+}
+function addLamp(g, pos, col, intensity, halo, haloOp, power, lamps, lights) {
+  const L = new THREE.PointLight(col, intensity, 22, 2); L.position.copy(pos); L.userData.baseIntensity = intensity; g.add(L); lights.push(L);
+  const s = new THREE.Sprite(glowMat(col, haloOp)); s.scale.setScalar(halo); s.position.copy(pos); g.add(s);
+  const s2 = new THREE.Sprite(glowMat(col, haloOp * .35)); s2.scale.setScalar(halo * 2.6); s2.position.copy(pos); g.add(s2);
+  lamps.push({ obj: L, power, pos: pos.clone() });
+}
+function addAc(g, at, rotY, s, y) {
+  const m = new THREE.Mesh(geoBox, [pipeMat, pipeMat, pipeMat, pipeMat, acFaceMat, pipeMat]); m.scale.set(.9, .6, .35);
+  const p = at(s, .24, y); m.position.copy(p); m.rotation.y = rotY; g.add(m);
+  const cap = meshBox(snowMat, .92, .12, .32); cap.position.copy(p).setY(p.y + .35); cap.rotation.y = rotY; g.add(cap);
+  const pipe = meshCyl(pipeMat, .03, 1.4); pipe.position.copy(at(s + .5, .06, y - .6)); g.add(pipe);
+}
+function addCrate(g, at, rotY, s, size, rng) {
+  const m = meshBox(crateMat, size, size, size);
+  m.position.copy(at(s, size / 2 + .08, size / 2 + .02)); m.rotation.y = rotY + (rng() - .5) * .25; g.add(m);
+  const capH = .1, crateTop = m.position.y + size / 2;
+  const c = meshBox(snowMat, size * 1.02, capH, size * 1.02);
+  c.position.copy(m.position).setY(crateTop + capH / 2 - .012); c.rotation.y = m.rotation.y; g.add(c);
+}
+function addPipeV(g, at, s, y0, y1, r = .06) { const m = meshCyl(pipeMat, r, y1 - y0); m.position.copy(at(s, .08, (y0 + y1) / 2)); g.add(m); }
+function addPipeH(g, at, rotY, s0, s1, y, r = .04) {
+  const m = meshCyl(pipeMat, r, Math.abs(s1 - s0)); m.position.copy(at((s0 + s1) / 2, .08, y)); m.rotation.set(0, rotY, Math.PI / 2); g.add(m);
+}
+function addWire(g, a, b, sag, uniqueGeos) {
+  const pts = []; for (let i = 0; i <= 12; i++) { const k = i / 12; pts.push(new THREE.Vector3().lerpVectors(a, b, k).add(new THREE.Vector3(0, -Math.sin(k * Math.PI) * sag, 0))); }
+  const geo = new THREE.BufferGeometry().setFromPoints(pts); uniqueGeos.push(geo); g.add(new THREE.Line(geo, wireMat));
+}
+function addSign(g, def, pos, rotY, lamps, lights, project = .35) {
+  if (def.lantern) {
+    const mats = [matFor(def.tex), matFor(def.tex), darkMat, darkMat, matFor(def.tex), matFor(def.tex)];
+    const m = new THREE.Mesh(geoBox, mats); m.scale.set(.5, 1, .5); m.position.copy(pos); g.add(m);
+    const rod = meshBox(darkMat, .02, .9, .02); rod.position.set(pos.x, pos.y + .95, pos.z); g.add(rod);
+  } else {
+    const m = new THREE.Mesh(geoPlane, matFor(def.tex)); m.scale.set(def.w, def.h, 1); m.position.copy(pos); m.rotation.y = rotY; g.add(m);
+    if (!def.flat) { const arm = meshBox(darkMat, .4, .06, .06); arm.position.set(pos.x, pos.y + def.h * .4, pos.z); arm.rotation.y = rotY; g.add(arm); }
+  }
+  addLamp(g, pos.clone(), def.col, def.intense, def.halo, .85, def.power, lamps, lights);
+}
+
+function addBackBuildings(g, x, L, rotY, uniqueGeos) {
+  const pg = new THREE.PlaneGeometry(L, 14); const uv = pg.attributes.uv; for (let i = 0; i < uv.count; i++) { uv.setX(i, uv.getX(i) * L / 3); uv.setY(i, uv.getY(i) * 2.3); }
+  uniqueGeos.push(pg);
+  const m = new THREE.Mesh(pg, facadeMats[1]); m.position.set(x, 7, L / 2); m.rotation.y = rotY; g.add(m);
+}
+
+// ---------- block builders ----------
+function buildStraight(b, kind) {
+  const { g, rng, length: L, width: W, uniqueGeos, uniqueMats, uniqueTex, lumps, occluders, lamps, lights, doors } = b;
+  const gap = .15, alley = kind === 'alley';
+  const over = alley ? .6 : .8, bank = alley ? .55 : .9, bankH = alley ? .6 : .5;
+  const left = addWall(g, -W / 2, L / 2, L - 2 * gap, 1, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over, bank, bankH });
+  const right = addWall(g, W / 2, L / 2, L - 2 * gap, -1, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over, bank, bankH });
+  addGround(g, -W / 2, W / 2, .01, L - .01, uniqueMats, uniqueTex);
+  if (!alley) {
+    addBackBuildings(g, -W / 2 - 5, L, Math.PI / 2, uniqueGeos);
+    addBackBuildings(g, W / 2 + 5, L, -Math.PI / 2, uniqueGeos);
+    const nChim = 1 + (rng() * 2) | 0;
+    for (let i = 0; i < nChim; i++) {
+      const side = rng() < .5 ? -1 : 1, z = 2 + rng() * (L - 4), x = side * (W / 2 + .5);
+      const ch = meshBox(darkMat, 1, 1.6, 1); ch.position.set(x, 7.1, z); g.add(ch);
+      const cap = meshBox(snowMat, 1.2, .3, 1.2); cap.position.set(x, 8, z); g.add(cap);
+    }
+  }
+  const ox = alley ? 0 : .9;
+  b.localPath = [[ox, 0], [ox, L]];
+  // props
+  if (alley) {
+    for (const s of [-L * .3, 0, L * .28]) if (left) addAc(g, left.at, left.rotY, s, 2.6 + (rng() * 1.4));
+    if (right) { addAc(g, right.at, right.rotY, L * .1, 3.4); addAc(g, right.at, right.rotY, -L * .25, 2.4); }
+    if (left) { for (const s of [-L * .2, L * .15]) { addPipeV(g, left.at, s, 0, 6.2); addPipeH(g, left.at, left.rotY, s, s + 2, 5.4); } }
+    if (right) { addPipeV(g, right.at, L * .05, 0, 6.2, .05); addPipeH(g, right.at, right.rotY, L * .05 - 2, L * .05, 4.9); }
+    if (left) addCrate(g, left.at, left.rotY, -L * .15, .5 + rng() * .2, rng);
+    if (right) addCrate(g, right.at, right.rotY, L * .2, .6 + rng() * .2, rng);
+    const hanging = [signs.book, signs.plaque, signs.tea, signs.sake, signs.exit][(rng() * 5) | 0];
+    addSign(g, hanging, new THREE.Vector3(rng() < .5 ? -.4 : .4, 3.2, L * (.3 + rng() * .4)), hanging.flat ? 0 : 0, lamps, lights);
+    addLamp(g, new THREE.Vector3(0, 2.6, L * .7), 0xffc070, 8, 1.6, .5, .8, lamps, lights);
+  } else {
+    // street lamps on the right
+    for (const z of [L * .28, L * .72]) {
+      const post = meshBox(darkMat, .12, 4.4, .12); post.position.set(W / 2 - .7, 2.2, z); g.add(post);
+      const head = meshBox(lampHeadMat, .5, .3, .5); head.position.set(W / 2 - .7, 4.5, z); g.add(head);
+      const cap = meshBox(snowMat, .7, .12, .7); cap.position.set(W / 2 - .7, 4.8, z); g.add(cap);
+      addLamp(g, new THREE.Vector3(W / 2 - .7, 4.4, z), 0xffb060, 30, 3.2, .85, 2.2, lamps, lights);
+    }
+    if (rng() < .7) {
+      const pool = [signs.bar, signs.inn, signs.open, signs.tea, signs.sake];
+      const def = pool[(rng() * pool.length) | 0];
+      const side = rng() < .6 ? -1 : 1, z = 4 + rng() * (L - 8);
+      const pos = new THREE.Vector3(side * (W / 2 - .9), 3.4, z);
+      addSign(g, def, pos, side < 0 ? Math.PI / 2 : -Math.PI / 2, lamps, lights);
+    }
+    if (right && rng() < .6) addAc(g, right.at, right.rotY, (rng() - .5) * L * .6, 3 + rng());
+    if (right && rng() < .5) addPipeV(g, right.at, (rng() - .5) * L * .5, 0, 6.2);
+    if (right && rng() < .45) addCrate(g, right.at, right.rotY, (rng() - .4) * L * .4, .6 + rng() * .2, rng);
+    if (rng() < .5) {
+      const z = 3 + rng() * (L - 6);
+      const pole = meshBox(darkMat, .22, 9, .22); pole.position.set(W / 2 - .5, 4.5, z); g.add(pole);
+      const arm1 = meshBox(darkMat, 2.2, .15, .15); arm1.position.set(W / 2 - .5, 7.8, z); g.add(arm1);
+      addWire(g, new THREE.Vector3(W / 2 - .5, 7.8, z), new THREE.Vector3(-W / 2, 6.2, z), .7, uniqueGeos);
+      addWire(g, new THREE.Vector3(W / 2 - .5, 7.8, z), new THREE.Vector3(W / 2 - .5, 7.9, L), 1.2, uniqueGeos);
+    }
+    // later: enterable door hook
+    if (left && rng() < .4) {
+      const s = (rng() - .5) * (L * .4), p = left.at(s, .08, 1.1);
+      const door = meshBox(darkMat, .9, 2.1, .08); door.position.copy(p); door.rotation.y = left.rotY; g.add(door);
+      doors.push({ kind: 'shop', local: p.clone(), side: 'L' });
+    }
+  }
+}
+
+function buildCorner(b, dir) {                                 // same-width 90° corner, dir = -1 left / +1 right
+  const { g, rng, width: W, uniqueGeos, uniqueMats, uniqueTex, lumps, occluders, lamps, lights } = b;
+  const R = b.R, gap = .15, half = W / 2, left = dir < 0;
+  const over = W < 5 ? .6 : .8, bank = W < 5 ? .55 : .9, bankH = W < 5 ? .6 : .5;
+    const ox = W < 5 ? 0 : .9;
+  // path: quarter-circle, offset stays on the walker's right
+  const path = [];
+  const n = 18;
+  if (left) {
+    const rad = R + ox;
+    for (let i = 0; i <= n; i++) { const a = (i / n) * Math.PI / 2; path.push([-R + rad * Math.cos(a), rad * Math.sin(a)]); }
+  } else {
+    const rad = R - ox;
+    for (let i = 0; i <= n; i++) { const a = (i / n) * Math.PI / 2; path.push([R - rad * Math.cos(a), rad * Math.sin(a)]); }
+  }
+  b.localPath = path;
+  // walls: inner and outer L, inset at the three joins
+  const innerX = left ? -half : half, innerN = left ? 1 : -1;
+  const innerZ = R - half;
+  const zRun = Math.max(.4, innerZ - gap);
+  addWall(g, innerX, gap + zRun / 2, zRun, innerN, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over, bank, bankH });
+  const xRun = Math.max(.4, Math.abs(-dir * R - innerX) - gap);
+  const midX = left ? (innerX - xRun / 2 - .02) : (innerX + xRun / 2 + .02);
+  addWall(g, midX, innerZ, xRun, 0, 1, left ? -1 : 1, 0, rng, lumps, occluders, uniqueGeos, { over, bank, bankH });
+  const outerX = left ? half : -half, outerN = left ? -1 : 1;
+  const outerZ = R + half;
+  const zOut = Math.max(.4, outerZ - gap);
+  addWall(g, outerX, gap + zOut / 2, zOut, outerN, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over, bank, bankH });
+  const xOut = Math.max(.4, Math.abs(-dir * R - outerX) - gap);
+  const midXo = left ? (outerX - xOut / 2 - .02) : (outerX + xOut / 2 + .02);
+  addWall(g, midXo, outerZ, xOut, 0, -1, left ? -1 : 1, 0, rng, lumps, occluders, uniqueGeos, { over, bank, bankH });
+  addGround(g, -half, half, .01, R + half - .01, uniqueMats, uniqueTex);
+  if (left) addGround(g, -R - half, -half - .02, R - half + .02, R + half - .01, uniqueMats, uniqueTex);
+  else addGround(g, half + .02, R + half, R - half + .02, R + half - .01, uniqueMats, uniqueTex);
+  addLamp(g, new THREE.Vector3(left ? -1.2 : 1.2, 3.6, R * .55), 0xffb060, 18, 2.4, .7, 1.6, lamps, lights);
+  if (rng() < .6) {
+    const def = [signs.open, signs.tea, signs.plaque, signs.sake][(rng() * 4) | 0];
+    addSign(g, def, new THREE.Vector3(left ? -half + .5 : half - .5, 3.1, R * .45), left ? Math.PI / 2 : -Math.PI / 2, lamps, lights);
+  }
+}
+
+function buildJunction(b, dir, toAlley) {                       // street -> alley (classic mouth + dead-end) or alley -> street
+  const { g, rng, uniqueGeos, uniqueMats, uniqueTex, lumps, occluders, lamps, lights } = b;
+  const left = dir < 0, gap = .15;
+  const fromW = b.width, toW = b.exitWidth;
+  const half = fromW / 2, h2 = toW / 2;
+  const M = fromW >= 6 ? 10 : 8;                                // mouth centre along incoming
+  const cap = fromW >= 6 ? 5.5 : 3.5;                           // dead-end past the mouth
+  const stub = 8;
+  const L = M + cap;
+  b.mouthZ = M; b.stub = stub;
+  const oxIn = fromW < 5 ? 0 : .9;
+  const path = [];
+  const mouthX = left ? -half : half;
+  const exitX = left ? -half - stub : half + stub;         // matches exitOrigin in spawnBlock
+  const rad = Math.max(2.4, Math.abs(mouthX - oxIn));
+  const cz = M - rad;
+  for (let z = 0; z <= cz; z += 1.1) path.push([oxIn, z]);
+  const n = 12;
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI / 2;
+    const x = left ? mouthX + rad * Math.cos(a) : mouthX - rad * Math.cos(a);
+    const z = cz + rad * Math.sin(a);
+    path.push([x, z]);
+  }
+  path.push([exitX, M]);
+  b.localPath = path;
+
+  const alleyX0 = left ? -half : half, alleyX1 = left ? -half - stub : half + stub;
+  const mz0 = M - h2, mz1 = M + h2;
+  // incoming side walls; leave a gap for the mouth on the turn side
+  const turnSign = left ? -1 : 1;
+  const farX = -turnSign * half, nearX = turnSign * half;
+  // far wall (no mouth) continuous
+  addWall(g, farX, L / 2, L - 2 * gap, turnSign, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over: fromW < 5 ? .6 : .8, bank: fromW < 5 ? .55 : .9, bankH: fromW < 5 ? .6 : .5 });
+  // near wall in two segments, before and after the mouth
+  const beforeLen = Math.max(.4, mz0 - 2 * gap), afterStart = mz1 + gap, afterLen = Math.max(.4, L - gap - afterStart);
+  addWall(g, nearX, gap + beforeLen / 2, beforeLen, -turnSign, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over: fromW < 5 ? .6 : .8, bank: fromW < 5 ? .55 : .9, bankH: fromW < 5 ? .6 : .5 });
+  addWall(g, nearX, afterStart + afterLen / 2, afterLen, -turnSign, 0, 0, 1, rng, lumps, occluders, uniqueGeos, { over: fromW < 5 ? .6 : .8, bank: fromW < 5 ? .55 : .9, bankH: fromW < 5 ? .6 : .5 });
+  // dead-end cap (inset so it doesn't sit on the side facades)
+  addWall(g, 0, L, fromW - .5, 0, -1, 1, 0, rng, lumps, occluders, uniqueGeos, { over: .7, bank: .5, bankH: .45 });
+  // alley walls (start just outside the street so they don't share a plane with the side wall)
+  const axMid = (alleyX0 + alleyX1) / 2, axLen = Math.abs(alleyX1 - alleyX0) - 2 * gap;
+  const aN = left ? -1 : 1;                                       // along -X when going left
+  addWall(g, axMid, mz0, axLen, 0, 1, aN, 0, rng, lumps, occluders, uniqueGeos, { over: .6, bank: .55, bankH: .6 });
+  addWall(g, axMid, mz1, axLen, 0, -1, aN, 0, rng, lumps, occluders, uniqueGeos, { over: .6, bank: .55, bankH: .6 });
+  addGround(g, -half, half, .01, L - .01, uniqueMats, uniqueTex);
+  if (left) addGround(g, alleyX1, alleyX0 - .02, mz0, mz1, uniqueMats, uniqueTex);
+  else addGround(g, alleyX0 + .02, alleyX1, mz0, mz1, uniqueMats, uniqueTex);
+  // lamps / signs at the mouth
+  addLamp(g, new THREE.Vector3(turnSign * (half - 1.2), 2.8, M - 2.4), 0xffb060, 16, 1.8, .6, 1.2, lamps, lights);
+  const def = toAlley ? signs.open : signs.exit;
+  addSign(g, def, new THREE.Vector3(turnSign * (half - 1.1), 3.2, M), left ? Math.PI / 2 : -Math.PI / 2, lamps, lights);
+  if (toAlley) addSign(g, signs.book, new THREE.Vector3(turnSign * (half + 3.5), 3.3, M), 0, lamps, lights);
+  addLamp(g, new THREE.Vector3(0, 3.2, L - 1.2), 0x40ff90, 6, 1.5, .45, 1, lamps, lights);
+}
+
+// ---------- world ring ----------
+const blocks = [];
+const samples = [];                                             // {x,z,dist}
+let pathEnd = 0, nextId = 0, rebaseCount = 0, spawnHeading = Math.PI, spawnOrigin = new THREE.Vector3(), spawnWidth = 8, straightRun = 0, pending = null;
+const occluders = [];
+const lampRefs = [];
+
+function disposeBlock(b) {
+  scene.remove(b.g);
+  b.g.traverse((o) => { if (o.isLight) { /* removed with group */ } });
+  for (const geo of b.uniqueGeos) geo.dispose();
+  for (const mat of b.uniqueMats) mat.dispose();
+  for (const tex of b.uniqueTex) tex.dispose();
+  if (b.lumpMesh) { b.g.remove(b.lumpMesh); /* shared geo/mat */ }
+  const ids = new Set(b.occluders);
+  for (let i = occluders.length - 1; i >= 0; i--) if (ids.has(occluders[i])) occluders.splice(i, 1);
+  for (let i = lampRefs.length - 1; i >= 0; i--) if (lampRefs[i].block === b) lampRefs.splice(i, 1);
+}
+
+function appendPath(worldPts) {
+  for (const p of worldPts) {
+    if (samples.length) {
+      const prev = samples[samples.length - 1];
+      const d = Math.hypot(p.x - prev.x, p.z - prev.z);
+      if (d < 0.004) continue;
+      pathEnd += d;
+    }
+    samples.push({ x: p.x, z: p.z, dist: pathEnd });
+  }
+}
+function trimPath(minDist) {
+  let i = 0; while (i < samples.length && samples[i].dist < minDist) i++;
+  if (i > 1) samples.splice(0, i - 1);
+}
+function samplePath(dist) {
+  if (!samples.length) return { p: new THREE.Vector3(), t: new THREE.Vector3(0, 0, -1) };
+  const d = Math.max(samples[0].dist, Math.min(dist, samples[samples.length - 1].dist));
+  let lo = 0, hi = samples.length - 1;
+  while (lo < hi - 1) { const mid = (lo + hi) >> 1; if (samples[mid].dist < d) lo = mid; else hi = mid; }
+  const a = samples[lo], b = samples[hi], span = b.dist - a.dist || 1, k = (d - a.dist) / span;
+  const p = new THREE.Vector3(a.x + (b.x - a.x) * k, 0, a.z + (b.z - a.z) * k);
+  let tx = b.x - a.x, tz = b.z - a.z, len = Math.hypot(tx, tz) || 1;
+  return { p, t: new THREE.Vector3(tx / len, 0, tz / len) };
+}
+
+function finishBlock(b) {
+  if (b.lumps.length) {
+    const mesh = new THREE.InstancedMesh(lumpGeo, snowMat, b.lumps.length); const d = new THREE.Object3D();
+    b.lumps.forEach((l, i) => { d.position.set(l[0], l[1], l[2]); d.scale.set(l[3], l[4], l[5]); d.rotation.set(0, l[6], 0); d.updateMatrix(); mesh.setMatrixAt(i, d.matrix); });
+    b.g.add(mesh); b.lumpMesh = mesh;
+  }
+  b.g.position.copy(b.origin); b.g.rotation.y = b.heading; scene.add(b.g);
+  const wpts = b.localPath.map(([x, z]) => worldPoint(b.origin, b.heading, x, z));
+  b.dist0 = pathEnd; appendPath(wpts); b.dist1 = pathEnd;
+  occluders.push(...b.occluders);
+  for (const l of b.lamps) lampRefs.push({ pos: l.pos, power: l.power, obj: l.obj, block: b });
+}
+
+function spawnBlock() {
+  const id = nextId++;
+  const r = rngFor(id);
+  let kind, dir = 0, width = spawnWidth, length = 0, R = 0, exitWidth = spawnWidth, toAlley = false;
+  if (id === 0) { kind = 'street'; width = 8; length = 22; straightRun = 1; }
+  else if (pending) {
+    kind = pending.kind; dir = pending.dir; toAlley = !!pending.toAlley;
+    width = spawnWidth; exitWidth = pending.exitWidth;
+    if (kind === 'corner') { R = width >= 6 ? 7 : 3.5; }
+    pending = null; straightRun = 0;
+  } else {
+    kind = width >= 6 ? 'street' : 'alley';
+    length = kind === 'street' ? 16 + r() * 8 : 12 + r() * 6;
+    straightRun++;
+    const p = straightRun === 1 ? .28 : straightRun === 2 ? .6 : .9;
+    if (r() < p) {
+      const d = r() < .5 ? -1 : 1;
+      if (width >= 6) {
+        if (r() < .5) pending = { kind: 'junction', dir: d, toAlley: true, exitWidth: 2.4 };
+        else pending = { kind: 'corner', dir: d, exitWidth: 8 };
+      } else {
+        if (r() < .72) pending = { kind: 'junction', dir: d, toAlley: false, exitWidth: 8 };
+        else pending = { kind: 'corner', dir: d, exitWidth: 2.4 };
+      }
+    }
+  }
+  const b = { id, kind, dir, width, exitWidth, length, R, toAlley, rng: r, origin: spawnOrigin.clone(), heading: spawnHeading,
+    g: new THREE.Group(), uniqueGeos: [], uniqueMats: [], uniqueTex: [], lumps: [], occluders: [], lamps: [], lights: [], doors: [], exits: [{ dir: 'ahead' }], localPath: [] };
+  if (kind === 'street' || kind === 'alley') buildStraight(b, kind);
+  else if (kind === 'corner') buildCorner(b, dir);
+  else buildJunction(b, dir, toAlley);
+  // exit pose
+  if (kind === 'street' || kind === 'alley') {
+    b.exitOrigin = worldPoint(b.origin, b.heading, 0, b.length);
+    b.exitHeading = b.heading;
+    spawnWidth = width;
+  } else if (kind === 'corner') {
+    const left = dir < 0;
+    b.exitOrigin = worldPoint(b.origin, b.heading, left ? -b.R : b.R, b.R);
+    b.exitHeading = b.heading + (left ? -Math.PI / 2 : Math.PI / 2);
+    spawnWidth = width;
+  } else {
+    const left = dir < 0, M = b.mouthZ, stub = b.stub, half = width / 2;
+    b.exitOrigin = worldPoint(b.origin, b.heading, left ? -half - stub : half + stub, M);
+    b.exitHeading = b.heading + (left ? -Math.PI / 2 : Math.PI / 2);
+    spawnWidth = exitWidth;
+  }
+  finishBlock(b);
+  blocks.push(b);
+  spawnOrigin = b.exitOrigin.clone();
+  spawnHeading = b.exitHeading;
+  if (Q.has('debug')) console.log('spawn', id, kind, 'w', width, '->', spawnWidth, 'dist', b.dist0.toFixed(1), '-', b.dist1.toFixed(1));
+}
+
+function maybeRebase() {
+  const cx = camera.position.x, cz = camera.position.z;
+  if (cx * cx + cz * cz < REBASE_R * REBASE_R) return false;
+  const ox = cx, oz = cz;
+  spawnOrigin.x -= ox; spawnOrigin.z -= oz;
+  for (const b of blocks) {
+    b.origin.x -= ox; b.origin.z -= oz;
+    b.exitOrigin.x -= ox; b.exitOrigin.z -= oz;
+    b.g.position.copy(b.origin);
+  }
+  for (const s of samples) { s.x -= ox; s.z -= oz; }
+  camera.position.x -= ox; camera.position.z -= oz;
+  rebaseCount++;
+  console.log('origin rebase', rebaseCount, 'shift', ox.toFixed(1), oz.toFixed(1), 'blocks', blocks.length);
+  return true;
+}
+
+function updateLights() {
+  const cam = camera.position;
+  const lit = [];
+  for (const l of lampRefs) { l.obj.getWorldPosition(l.pos); lit.push(l); }
+  lit.sort((a, b) => a.pos.distanceToSquared(cam) - b.pos.distanceToSquared(cam));
+  const keep = new Set(lit.slice(0, MAX_LIGHTS));
+  for (const l of lampRefs) l.obj.visible = keep.has(l) && l.pos.distanceToSquared(cam) < 40 * 40;
+}
+
+const RIB_N = 160;
+const ribPos = new Float32Array((RIB_N + 1) * 2 * 3), ribUv = new Float32Array((RIB_N + 1) * 2 * 2), ribIdx = [];
+for (let i = 0; i < RIB_N; i++) ribIdx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+const ribGeo = new THREE.BufferGeometry();
+ribGeo.setAttribute('position', new THREE.BufferAttribute(ribPos, 3));
+ribGeo.setAttribute('uv', new THREE.BufferAttribute(ribUv, 2));
+ribGeo.setIndex(ribIdx);
+const ribMesh = new THREE.Mesh(ribGeo, pathRibbonMat); scene.add(ribMesh);
+
+function updateRibbon(dist) {
+  const d0 = Math.max(samples.length ? samples[0].dist : 0, dist - 10);
+  const d1 = Math.min(pathEnd, Math.max(d0 + 1, dist + 36));
+  for (let i = 0; i <= RIB_N; i++) {
+    const d = d0 + (d1 - d0) * (i / RIB_N);
+    const { p, t } = samplePath(d);
+    ribPos[i * 6]     = p.x - t.z * .5; ribPos[i * 6 + 1] = .02; ribPos[i * 6 + 2] = p.z + t.x * .5;
+    ribPos[i * 6 + 3] = p.x + t.z * .5; ribPos[i * 6 + 4] = .02; ribPos[i * 6 + 5] = p.z - t.x * .5;
+    ribUv[i * 4] = 0; ribUv[i * 4 + 1] = d / 2.4; ribUv[i * 4 + 2] = 1; ribUv[i * 4 + 3] = d / 2.4;
+  }
+  ribGeo.attributes.position.needsUpdate = true; ribGeo.attributes.uv.needsUpdate = true;
+  ribGeo.computeVertexNormals();
+}
+
+function ensureWorld(dist) {
+  while (pathEnd < dist + LOOK_AHEAD) spawnBlock();
+  while (blocks.length > 1 && blocks[0].dist1 < dist - KEEP_BEHIND) disposeBlock(blocks.shift());
+  trimPath(dist - KEEP_BEHIND - 8);
+}
+
+// ---------- falling snow ----------
+const fp = new Float32Array(FLAKES * 3), fs = new Float32Array(FLAKES);
+for (let i = 0; i < FLAKES; i++) { fp[i * 3] = rng(); fp[i * 3 + 1] = rng(); fp[i * 3 + 2] = rng(); fs[i] = rng(); }
+const flakeGeo = new THREE.BufferGeometry(); flakeGeo.setAttribute('position', new THREE.BufferAttribute(fp, 3)); flakeGeo.setAttribute('aSize', new THREE.BufferAttribute(fs, 1));
+const flakeMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uScale: { value: 200 }, uHeavy: { value: 0 } },
+  vertexShader: `uniform float uTime, uScale, uHeavy; uniform vec3 uCam; attribute float aSize; varying float vA;
+    void main(){ vec3 box = mix(vec3(22., 6.4, 22.), vec3(15.5, 6.4, 15.5), uHeavy); vec3 p = position * box;
+      p.y -= uTime * (.7 + aSize * .7 + uHeavy * .15); p.x += sin(uTime * .6 + position.z * 30.) * .35; p.z += cos(uTime * .5 + position.x * 30.) * .35;
+      vec3 c = vec3(uCam.x, 3.2, uCam.z); vec3 w = mod(p - c + box * .5, box) - box * .5 + c;
+      vec4 mv = viewMatrix * vec4(w, 1.); gl_Position = projectionMatrix * mv; float d = -mv.z;
+      gl_PointSize = clamp(uScale * (.03 + aSize * .04) / d, 1.2, 5.5); vA = smoothstep(.4, 1.5, d) * exp(-pow(d * .045, 2.)) * mix(1., 1.2, uHeavy); }`,
+  fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(.92, .96, 1., vA * .95); }`,
+});
+const flakes = new THREE.Points(flakeGeo, flakeMat); flakes.frustumCulled = false; scene.add(flakes);
+
+// ---------- lens ghost ----------
+const ghostScene = new THREE.Scene(), ghostCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const ghosts = [[.22, .55], [.09, -.35]].map(([size, mirror]) => {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: ghostTex, color: 0x40ff9a, blending: THREE.AdditiveBlending, transparent: true, depthTest: false, opacity: 0 }));
+  s.userData = { size, mirror }; ghostScene.add(s); return s;
+});
+let ghostAmt = 0; const ghostN = new THREE.Vector2(); const ray = new THREE.Raycaster(); let frameNo = 0, lightVisible = false;
+function updateGhost(dt) {
+  if (frameNo++ % 3 === 0) {
+    let best = 0; lightVisible = false;
+    for (const l of lampRefs) {
+      if (!l.obj.visible) continue;
+      const v = l.pos.clone().project(camera); if (v.z > 1 || Math.abs(v.x) > 1.2 || Math.abs(v.y) > 1.2) continue;
+      const dist = l.pos.distanceTo(camera.position), score = l.power / (dist * dist + 4); if (score <= best) continue;
+      ray.set(camera.position, l.pos.clone().sub(camera.position).normalize()); ray.far = dist - .3;
+      if (ray.intersectObjects(occluders, false).length) continue;
+      best = score; lightVisible = true; ghostN.set(v.x, v.y); ghostAmt = Math.max(ghostAmt, 0);
+    }
+    ghostN.userData = best;
+  }
+  const target = lightVisible ? Math.min(.4, 1.6 * Math.sqrt(ghostN.userData || 0)) * (1 - .35 * Math.max(Math.abs(ghostN.x), Math.abs(ghostN.y))) : 0;
+  ghostAmt += (target - ghostAmt) * Math.min(1, dt * 4);
+  const a = ghostCam.right;
+  for (const s of ghosts) { s.position.set(-ghostN.x * s.userData.mirror * a, -ghostN.y * s.userData.mirror, 0); s.scale.set(s.userData.size, s.userData.size, 1); s.material.opacity = ghostAmt; }
+}
+
+// ---------- final pass ----------
+const post = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: { tDiffuse: { value: rt.texture }, uRes: { value: new THREE.Vector2(480, 270) }, uDither: { value: ditherOn ? 1 : 0 }, uLevels: { value: PAL }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 uRes; uniform float uDither, uLevels, uFade; varying vec2 vUv;
+    float b2(vec2 a){ a = floor(a); return fract(a.x / 2. + a.y * a.y * .75); }
+    float b4(vec2 a){ return b2(.5 * a) * .25 + b2(a) * .75; }
+    void main(){
+      vec3 c = pow(texture2D(tDiffuse, vUv).rgb, vec3(1. / 2.2));
+      c *= 1. - .55 * pow(length(vUv - .5) * 1.25, 2.);
+      float n = uLevels - 1.; float th = uDither > .5 ? b4(vUv * uRes) : .5;
+      c = floor(c * n + th) / n;
+      gl_FragColor = vec4(c * uFade, 1.); }`,
+}));
+const postScene = new THREE.Scene(); postScene.add(post); const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+let rtW = 480, rtH = 270;
+function resize() {
+  const W = innerWidth, H = innerHeight, asp = W / H;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(W, H, false);
+  let w, h; if (asp >= 1) { h = internalRes; w = Math.round(h * asp); } else { w = Math.round(internalRes * .75); h = Math.round(w / asp); }
+  rt.setSize(w, h); rt.texture.minFilter = THREE.NearestFilter; rt.texture.magFilter = THREE.NearestFilter;
+  rtW = w; rtH = h; post.material.uniforms.uRes.value.set(w, h);
+  camera.aspect = asp; camera.fov = asp >= 1 ? 60 : Math.min(85, 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(27.5)) / asp) * 180 / Math.PI); camera.updateProjectionMatrix();
+  flakeMat.uniforms.uScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  ghostCam.left = -asp; ghostCam.right = asp; ghostCam.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+// ---------- audio: footsteps + rotating street playlist (m4a, opus fallback) ----------
+const STEP_FILES = ['audio/step-01.mp3', 'audio/step-02.mp3', 'audio/step-03.mp3', 'audio/step-04.mp3'];
+const PLAYLIST = [
+  { id: '01', title: 'Only the Sound of Snow', m4a: 'audio/music/01-only-the-sound-of-snow-loop.m4a', ogg: 'audio/music/01-only-the-sound-of-snow-loop.ogg', samples: 7093370, weather: 0 },
+  { id: '04', title: 'Heavy Snow', m4a: 'audio/music/04-heavy-snow-loop.m4a', ogg: 'audio/music/04-heavy-snow-loop.ogg', samples: 6510831, weather: 1 },
+  { id: '05', title: 'Dawn', m4a: 'audio/music/05-dawn-loop.m4a', ogg: 'audio/music/05-dawn-loop.ogg', samples: 3674779, weather: 0 },
+];
+const MUSIC_LEVEL = 0.5;
+const pref = (k, on) => { try { const v = localStorage.getItem(k); if (v === 'off') return false; if (v === 'on') return true; } catch (e) {} return on; };
+const savePref = (k, on) => { try { localStorage.setItem(k, on ? 'on' : 'off'); } catch (e) {} };
+let ac_, master, musicGain, noiseBuf, stepBufs = [];
+let muted = !pref('snow-walk-sound', true), musicOff = !pref('snow-walk-music', true);
+let preferredExt = 'm4a', weatherAmt = 0, weatherTarget = 0;
+let musicIndex = 0, curSlot = null, nextSlot = null, xfAt = 0, preloadAt = 0, loadingNext = false, firstMusic = true;
+
+function startAudio() {
+  if (ac_) { ac_.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  try { ac_ = new AC({ sampleRate: 44100 }); } catch (e) { ac_ = new AC(); }
+  ac_.resume();
+  master = ac_.createGain(); master.gain.value = muted ? 0 : .8; master.connect(ac_.destination);
+  musicGain = ac_.createGain(); musicGain.gain.value = 0; musicGain.connect(ac_.destination);
+  noiseBuf = ac_.createBuffer(1, ac_.sampleRate * 2, ac_.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const wind = ac_.createBufferSource(); wind.buffer = noiseBuf; wind.loop = true; const lp = ac_.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; const wg = ac_.createGain(); wg.gain.value = .05;
+  wind.connect(lp).connect(wg).connect(master); wind.start();
+  Promise.all(STEP_FILES.map((url) => fetch(url).then((r) => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.arrayBuffer(); }).then((ab) => ac_.decodeAudioData(ab)).then((buf) => { console.log('loaded', url, buf.duration.toFixed(3) + 's'); return buf; })))
+    .then((bufs) => { stepBufs = bufs; console.log('footstep samples ready', stepBufs.length); })
+    .catch((e) => { stepBufs = []; console.warn('footstep samples failed, using synth', e); });
+  startPlaylist();
+}
+function trimLoop(buf, designedAt441) {
+  const designed = Math.round(designedAt441 * (buf.sampleRate / 44100));
+  const n = Math.min(designed, buf.length);
+  if (n >= buf.length) { console.log('music buffer samples', buf.length, 'designed', designed, 'sr', buf.sampleRate, '(no trim)'); return buf; }
+  const out = ac_.createBuffer(buf.numberOfChannels, n, buf.sampleRate);
+  for (let c = 0; c < buf.numberOfChannels; c++) out.getChannelData(c).set(buf.getChannelData(c).subarray(0, n));
+  console.log('music trimmed', 'decoded', buf.length, 'to', n, 'designed', designed, 'pad', buf.length - n, 'sr', buf.sampleRate);
+  return out;
+}
+async function decodeTrack(track) {
+  const order = preferredExt === 'ogg' ? [track.ogg, track.m4a] : [track.m4a, track.ogg];
+  let lastErr;
+  for (const url of order) {
+    try {
+      const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status);
+      const ab = await r.arrayBuffer(); console.log('music fetch', url, ab.byteLength + 'b');
+      const buf = await ac_.decodeAudioData(ab);
+      console.log('music decoded', url, 'samples', buf.length, 'sr', buf.sampleRate, 'dur', buf.duration.toFixed(4) + 's');
+      preferredExt = url.endsWith('.ogg') ? 'ogg' : 'm4a';
+      return trimLoop(buf, track.samples);
+    } catch (e) { console.warn('music decode failed', url, e); lastErr = e; }
+  }
+  throw lastErr || new Error('no music source');
+}
+function playSlot(track, buf, when, fadeIn) {
+  const gain = ac_.createGain(); gain.gain.value = 0; gain.connect(musicGain);
+  const src = ac_.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(gain);
+  const t = when != null ? when : ac_.currentTime;
+  gain.gain.setValueAtTime(0, t);
+  if (fadeIn > 0) gain.gain.linearRampToValueAtTime(musicOff ? 0 : MUSIC_LEVEL, t + fadeIn);
+  else gain.gain.setValueAtTime(musicOff ? 0 : MUSIC_LEVEL, t);
+  src.start(t);
+  const loopDur = buf.duration;
+  console.log('music loop start', track.id, track.title, 'samples', buf.length, 'sr', buf.sampleRate, 'at', t.toFixed(3), 'loopDur', loopDur.toFixed(3));
+  return { track, buf, src, gain, start: t, loopDur };
+}
+function scheduleFrom(slot) {
+  xfAt = slot.start + MUSIC_LOOPS * slot.loopDur - MUSIC_XF;
+  preloadAt = xfAt - 15;
+  weatherTarget = slot.track.weather;
+  loadingNext = false; nextSlot = null;
+  console.log('music schedule', slot.track.id, 'xf at', xfAt.toFixed(2), 'preload at', preloadAt.toFixed(2));
+}
+async function startPlaylist() {
+  try {
+    const track = PLAYLIST[musicIndex];
+    const buf = await decodeTrack(track);
+    curSlot = playSlot(track, buf, ac_.currentTime, firstMusic ? 2 : MUSIC_XF);
+    firstMusic = false;
+    if (!musicOff) { const t = ac_.currentTime; musicGain.gain.cancelScheduledValues(t); musicGain.gain.setValueAtTime(0, t); musicGain.gain.linearRampToValueAtTime(MUSIC_LEVEL, t + 2); }
+    scheduleFrom(curSlot);
+  } catch (e) { console.warn('music failed, footsteps still on', e); }
+}
+async function preloadNext() {
+  if (loadingNext || nextSlot) return; loadingNext = true;
+  const idx = (musicIndex + 1) % PLAYLIST.length;
+  try {
+    const track = PLAYLIST[idx];
+    const buf = await decodeTrack(track);
+    nextSlot = { track, buf, idx };
+    console.log('music preloaded', track.id, 'samples', buf.length);
+  } catch (e) { console.warn('music preload failed', e); }
+  loadingNext = false;
+}
+function beginXf() {
+  if (!curSlot || !nextSlot) return;
+  const t = Math.max(ac_.currentTime, xfAt);
+  const incoming = playSlot(nextSlot.track, nextSlot.buf, t, MUSIC_XF);
+  curSlot.gain.gain.cancelScheduledValues(t); curSlot.gain.gain.setValueAtTime(curSlot.gain.gain.value, t); curSlot.gain.gain.linearRampToValueAtTime(0, t + MUSIC_XF);
+  try { curSlot.src.stop(t + MUSIC_XF); } catch (e) {}
+  console.log('music xf', curSlot.track.id, '->', nextSlot.track.id, 'at', t.toFixed(2), 'over', MUSIC_XF, 's');
+  musicIndex = nextSlot.idx;
+  curSlot = incoming; nextSlot = null;
+  scheduleFrom(curSlot);
+}
+function tickMusic() {
+  if (!ac_ || !curSlot) return;
+  const now = ac_.currentTime;
+  if (!nextSlot && !loadingNext && now >= preloadAt) preloadNext();
+  if (nextSlot && now >= xfAt - 0.05) beginXf();
+}
+function fadeMusic(on, sec) {
+  if (!musicGain) return;
+  const t = ac_.currentTime;
+  musicGain.gain.cancelScheduledValues(t); musicGain.gain.setValueAtTime(musicGain.gain.value, t);
+  musicGain.gain.linearRampToValueAtTime(on ? MUSIC_LEVEL : 0, t + sec);
+}
+function burst(t, type, freq, q, peak, decay, dur) {
+  const src = ac_.createBufferSource(); src.buffer = noiseBuf; const f = ac_.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+  const g = ac_.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + .016); g.gain.exponentialRampToValueAtTime(.001, t + decay);
+  src.connect(f).connect(g).connect(master); src.start(t, Math.random() * 1.5, dur);
+}
+function synthStep(t) {
+  const peak = (.22 + Math.random() * .06) * .75;                 // 25% quieter
+  burst(t, 'lowpass', 220 + Math.random() * 80, .7, peak, .18, .24);
+  for (let i = 0; i < 3; i++) burst(t + i * .03 + Math.random() * .02, 'lowpass', 1400 + Math.random() * 1200, .85, (.14 - i * .03) * .75, .1, .14);
+}
+let lastStepI = -1, stepFoot = 0;
+function footstep() {
+  if (!ac_) return; const t = ac_.currentTime;
+  if (stepBufs.length) {
+    let i = (Math.random() * stepBufs.length) | 0;
+    if (stepBufs.length > 1) { let g = 0; while (i === lastStepI && g++ < 8) i = (Math.random() * stepBufs.length) | 0; }
+    lastStepI = i;
+    const rate = .92 + Math.random() * .14, gain = (.4 + Math.random() * .18) * .75;   // quieter, soft rate, dark lp
+    const offset = Math.random() * .03, pan = (stepFoot ? 1 : -1) * (.15 + (Math.random() - .5) * .06), cutoff = 1800 + Math.random() * 1700;
+    stepFoot ^= 1;
+    const src = ac_.createBufferSource(); src.buffer = stepBufs[i]; src.playbackRate.value = rate;
+    const lp = ac_.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = cutoff;
+    const g = ac_.createGain(); g.gain.value = gain;
+    src.connect(lp);
+    if (ac_.createStereoPanner) { const panner = ac_.createStereoPanner(); panner.pan.value = pan; lp.connect(panner).connect(g); }
+    else lp.connect(g);
+    g.connect(master);
+    src.start(t, Math.min(offset, Math.max(0, stepBufs[i].duration - .08)));
+    console.log('step', STEP_FILES[i], 'rate', rate.toFixed(2), 'gain', gain.toFixed(2), 'off', (offset * 1000 | 0) + 'ms', 'pan', pan.toFixed(2), 'lp', cutoff | 0);
+  } else synthStep(t);
+}
+const muteBtn = document.getElementById('mute');
+const musicBtn = document.getElementById('music');
+muteBtn.textContent = muted ? 'SOUND OFF' : 'SOUND ON';
+musicBtn.textContent = musicOff ? 'MUSIC OFF' : 'MUSIC ON';
+muteBtn.addEventListener('click', (e) => { e.stopPropagation(); muted = !muted; muteBtn.textContent = muted ? 'SOUND OFF' : 'SOUND ON'; if (master) master.gain.value = muted ? 0 : .8; savePref('snow-walk-sound', !muted); });
+musicBtn.addEventListener('click', (e) => { e.stopPropagation(); musicOff = !musicOff; musicBtn.textContent = musicOff ? 'MUSIC OFF' : 'MUSIC ON'; fadeMusic(!musicOff, .35); savePref('snow-walk-music', !musicOff); });
+const speedVal = document.getElementById('speed-val');
+const resBtn = document.getElementById('res');
+const ditherBtn = document.getElementById('dither');
+function setWalkSpeed(v, persist = true) {
+  speedTarget = clampSpeed(v);
+  if (persist) { try { localStorage.setItem('snow-walk-speed', String(speedTarget)); } catch (e) {} }
+  speedVal.textContent = 'SPEED ' + speedTarget.toFixed(1);
+}
+function setInternalRes(h, persist = true) {
+  internalRes = Math.max(90, Math.min(1080, h | 0));
+  if (persist) { try { localStorage.setItem('snow-walk-res', String(internalRes)); } catch (e) {} }
+  resBtn.textContent = resLabel(internalRes);
+  resize();
+}
+function setDither(on, persist = true) {
+  ditherOn = !!on;
+  post.material.uniforms.uDither.value = ditherOn ? 1 : 0;
+  if (persist) savePref('snow-walk-dither', ditherOn);
+  ditherBtn.textContent = ditherOn ? 'DITHER ON' : 'DITHER OFF';
+}
+setWalkSpeed(speedTarget, false);
+setInternalRes(internalRes, false);
+setDither(ditherOn, false);
+document.getElementById('speed-down').addEventListener('click', (e) => { e.stopPropagation(); setWalkSpeed(speedTarget - .1); });
+document.getElementById('speed-up').addEventListener('click', (e) => { e.stopPropagation(); setWalkSpeed(speedTarget + .1); });
+resBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const i = RES_STEPS.findIndex((s) => s.h > internalRes);
+  setInternalRes((RES_STEPS[i >= 0 ? i : 0]).h);
+});
+ditherBtn.addEventListener('click', (e) => { e.stopPropagation(); setDither(!ditherOn); });
+const hud = document.getElementById('hud');
+hud.addEventListener('pointerdown', (e) => e.stopPropagation());
+hud.addEventListener('click', (e) => e.stopPropagation());
+let walking = false;
+const tap = document.getElementById('tap');
+tap.addEventListener('pointerdown', () => { walking = true; tap.style.display = 'none'; startAudio(); });
+
+// ---------- pacing: seeded slowdowns and stops (time-based, works with ?t= / ?speed=) ----------
+const paceRng = makeRng(SEED0 ^ 0x51a7e);
+const paceEvents = [];                                          // { type, lo, t0, t1, t2, t3 }
+function ensurePace(until) {
+  let t = paceEvents.length ? paceEvents[paceEvents.length - 1].t3 : 0;
+  while (t < until + 2) {
+    t += 20 + paceRng() * 40;                                   // 20-60 s of walking between events
+    const stop = paceRng() < .5, lo = stop ? 0 : .6;
+    const down = (stop ? 1.5 : 1) + paceRng() * (stop ? 1 : 1);
+    const hold = stop ? 2 + paceRng() * 4 : 5 + paceRng() * 10;
+    const up = (stop ? 1.5 : 1) + paceRng() * (stop ? 1 : 1);
+    const ev = { type: stop ? 'stop' : 'slow', lo, t0: t, t1: t + down, t2: t + down + hold, t3: t + down + hold + up };
+    paceEvents.push(ev); t = ev.t3;
+  }
+}
+function eventAt(t) { ensurePace(t); return paceEvents.find((e) => t >= e.t0 && t < e.t3) || null; }
+function smooth01(u) { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); }
+function integEase(a, b, D, u) { u = Math.max(0, Math.min(1, u)); return D * (a * u + (b - a) * (u * u * u - .5 * u * u * u * u)); }
+function paceAt(t) {
+  const ev = eventAt(t); if (!ev) return 1;
+  if (t < ev.t1) return 1 + (ev.lo - 1) * smooth01((t - ev.t0) / (ev.t1 - ev.t0));
+  if (t < ev.t2) return ev.lo;
+  return ev.lo + (1 - ev.lo) * smooth01((t - ev.t2) / (ev.t3 - ev.t2));
+}
+function distAt(t) {
+  if (t <= 0) return START;
+  ensurePace(t);
+  let dist = START, tcur = 0;
+  const add = (dt, mul) => { dist += speedTarget * mul * dt; };
+  for (const ev of paceEvents) {
+    if (t <= ev.t0) { add(t - tcur, 1); return dist; }
+    add(ev.t0 - tcur, 1);
+    if (t <= ev.t1) { dist += speedTarget * integEase(1, ev.lo, ev.t1 - ev.t0, (t - ev.t0) / (ev.t1 - ev.t0)); return dist; }
+    dist += speedTarget * integEase(1, ev.lo, ev.t1 - ev.t0, 1);
+    if (t <= ev.t2) { add(t - ev.t1, ev.lo); return dist; }
+    add(ev.t2 - ev.t1, ev.lo);
+    if (t <= ev.t3) { dist += speedTarget * integEase(ev.lo, 1, ev.t3 - ev.t2, (t - ev.t2) / (ev.t3 - ev.t2)); return dist; }
+    dist += speedTarget * integEase(ev.lo, 1, ev.t3 - ev.t2, 1);
+    tcur = ev.t3;
+  }
+  add(t - tcur, 1); return dist;
+}
+function lookAround(t) {
+  const ev = eventAt(t); if (!ev || ev.type !== 'stop' || t < ev.t1 || t > ev.t3) return 0;
+  const fade = t < ev.t2 ? smooth01(Math.min(1, (t - ev.t1) / .8)) : 1 - smooth01((t - ev.t2) / Math.max(.4, ev.t3 - ev.t2));
+  return .05 * fade * Math.sin((t - ev.t1) * .7);
+}
+let lastPacePhase = 'walk';
+function tickPace(t) {
+  const ev = eventAt(t);
+  let phase = 'walk';
+  if (ev) phase = ev.type + (t < ev.t1 ? '-down' : t < ev.t2 ? '-hold' : '-up');
+  if (phase !== lastPacePhase) { console.log('pace', phase, 't', t.toFixed(2), 'pace', paceAt(t).toFixed(2), ev ? ev.type + ' until ' + ev.t3.toFixed(1) : ''); lastPacePhase = phase; }
+}
+
+// ---------- walk ----------
+const FADE_IN = .8;
+let fadeIn = FADE_IN, time = T0, dist = distAt(time), lastK = Math.floor(dist / STEP + .5);
+const flakeClock = new THREE.Clock();
+const UP = new THREE.Vector3(0, 1, 0), look = new THREE.Vector3();
+ensureWorld(dist); updateRibbon(dist);
+
+function placeCamera() {
+  ensureWorld(dist);
+  tickPace(time);
+  const s = dist / STEP, yaw = lookAround(time), bob = !Q.has('nobob');
+  const here = samplePath(dist), ahead = samplePath(dist + 3.2);
+  const right = new THREE.Vector3(-here.t.z, 0, here.t.x);
+  camera.position.copy(here.p).addScaledVector(right, bob ? .03 * Math.sin(Math.PI * s) : 0).setY(1.62 + (bob ? .035 * Math.cos(2 * Math.PI * s) : 0));
+  look.copy(ahead.p); look.y = 1.35; camera.up.copy(UP); camera.lookAt(look);
+  if (bob) { camera.rotateZ(.012 * Math.sin(Math.PI * s)); camera.rotateX(.008 * Math.cos(2 * Math.PI * s)); }
+  if (yaw) camera.rotateY(yaw);
+  if (Q.has('lookdown')) { camera.position.y = .9; look.copy(here.p).addScaledVector(here.t, 1.8).setY(0); camera.up.copy(UP); camera.lookAt(look); }
+  const k = Math.floor(s + .5); if (k > lastK) { lastK = k; footstep(); }
+  maybeRebase();
+  updateLights();
+  if (frameNo % 2 === 0) updateRibbon(dist);
+}
+
+function renderFrame() {
+  renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, camera); renderer.render(ghostScene, ghostCam);
+  renderer.setRenderTarget(null); renderer.clear(); renderer.render(postScene, postCam);
+}
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(flakeClock.getDelta(), .1);
+  if (Math.abs(speed - speedTarget) > 1e-4) speed += (speedTarget - speed) * (1 - Math.exp(-dt / .55));
+  else speed = speedTarget;
+  if (walking) { time += dt; fadeIn += dt; dist += speed * paceAt(time) * dt; }
+  placeCamera(); camera.updateMatrixWorld();
+  weatherAmt += (weatherTarget - weatherAmt) * Math.min(1, dt * .35);
+  scene.fog.density = FOG_BASE + (FOG_HEAVY - FOG_BASE) * weatherAmt;
+  flakeMat.uniforms.uHeavy.value = weatherAmt;
+  flakeMat.uniforms.uTime.value += dt; flakeMat.uniforms.uCam.value.copy(camera.position);
+  updateGhost(dt); tickMusic();
+  post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN));
+  renderFrame();
+});
+
+window.__walk = {
+  sample(t) {
+    time = t; fadeIn = 1; dist = distAt(time); lastK = Math.floor(dist / STEP + .5);
+    placeCamera(); camera.updateMatrixWorld(); updateGhost(0); renderFrame();
+    const mem = renderer.info.memory, info = renderer.info;
+    const here = blocks.find((b) => dist >= b.dist0 && dist < b.dist1) || blocks[blocks.length - 1];
+    const ev = eventAt(t);
+    return { t, dist, pace: +paceAt(t).toFixed(3), event: ev && ev.type, speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, blocks: blocks.length, kind: here && here.kind, dir: here && here.dir, geos: mem.geometries, textures: mem.textures, calls: info.render.calls, cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], types: blocks.map((b) => b.kind + (b.dir < 0 ? 'L' : b.dir > 0 ? 'R' : '')) };
+  },
+  advance(dt) {
+    time += dt; fadeIn = 1;
+    if (Math.abs(speed - speedTarget) > 1e-4) speed += (speedTarget - speed) * (1 - Math.exp(-dt / .55));
+    else speed = speedTarget;
+    dist += speed * paceAt(time) * dt;
+    placeCamera(); camera.updateMatrixWorld(); renderFrame();
+    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK };
+  },
+  setSpeed(v, persist = false) { setWalkSpeed(v, persist); },
+  setRes(h, persist = false) { setInternalRes(h, persist); },
+  setDither(on, persist = false) { setDither(on, persist); },
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+};
+window.__music = {
+  get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
+  forceXfSoon(sec = 1.2) { if (!curSlot) return false; xfAt = ac_.currentTime + sec; preloadAt = 0; preloadNext(); console.log('music force xf in', sec); return true; }
+};
+</script>
+</body>
+</html>
