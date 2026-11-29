@@ -522,7 +522,9 @@ function buildJunction(b, dir, toAlley) {                       // street -> all
 // ---------- world ring ----------
 const blocks = [];
 const samples = [];                                             // {x,z,dist}
-let pathEnd = 0, nextId = 0, rebaseCount = 0, spawnHeading = Math.PI, spawnOrigin = new THREE.Vector3(), spawnWidth = 8, straightRun = 0, pending = null;
+let pathEnd = 0, pathStart = 0, rebaseCount = 0, walkDir = 1, spawnHeading = Math.PI, spawnOrigin = new THREE.Vector3(), spawnWidth = 8, straightRun = 0, pending = null;
+let backHeading = Math.PI, backOrigin = new THREE.Vector3(), backWidth = 8, backStraightRun = 0, backPending = null;
+const plans = new Map();
 const occluders = [];
 const lampRefs = [];
 
@@ -549,9 +551,54 @@ function appendPath(worldPts) {
     samples.push({ x: p.x, z: p.z, dist: pathEnd });
   }
 }
-function trimPath(minDist) {
+function trimPath(minDist, maxDist) {
   let i = 0; while (i < samples.length && samples[i].dist < minDist) i++;
   if (i > 1) samples.splice(0, i - 1);
+  if (maxDist != null) {
+    let j = samples.length - 1; while (j > 0 && samples[j].dist > maxDist) j--;
+    if (j < samples.length - 2) samples.splice(j + 2);
+  }
+  if (samples.length) { pathStart = samples[0].dist; pathEnd = samples[samples.length - 1].dist; }
+}
+function prependPath(worldPts) {
+  const pts = [];
+  for (const p of worldPts) {
+    if (pts.length) {
+      const prev = pts[pts.length - 1];
+      const d = Math.hypot(p.x - prev.x, p.z - prev.z);
+      if (d < 0.004) continue;
+    }
+    pts.push(p);
+  }
+  if (samples.length && pts.length) {
+    const last = pts[pts.length - 1], first = samples[0];
+    if (Math.hypot(last.x - first.x, last.z - first.z) < 0.05) pts.pop();
+  }
+  if (!pts.length) return;
+  const segs = [];
+  for (let i = 0; i < pts.length; i++) {
+    const n = i < pts.length - 1 ? pts[i + 1] : samples[0];
+    segs.push(n ? Math.hypot(n.x - pts[i].x, n.z - pts[i].z) : 0);
+  }
+  let acc = pathStart - segs.reduce((a, b) => a + b, 0);
+  const extra = [];
+  for (let i = 0; i < pts.length; i++) { extra.push({ x: pts[i].x, z: pts[i].z, dist: acc }); acc += segs[i]; }
+  samples.unshift(...extra);
+  pathStart = extra[0].dist;
+}
+function copyPend(p) { return p ? { kind: p.kind, dir: p.dir, toAlley: !!p.toAlley, width: p.width, exitWidth: p.exitWidth } : null; }
+function exitLocal(b) {
+  if (b.kind === 'street' || b.kind === 'alley') return { lx: 0, lz: b.length, dH: 0, width: b.width };
+  if (b.kind === 'corner') {
+    const left = b.dir < 0;
+    return { lx: left ? -b.R : b.R, lz: b.R, dH: left ? -Math.PI / 2 : Math.PI / 2, width: b.width };
+  }
+  const left = b.dir < 0, M = b.mouthZ, stub = b.stub, half = b.width / 2;
+  return { lx: left ? -half - stub : half + stub, lz: M, dH: left ? -Math.PI / 2 : Math.PI / 2, width: b.exitWidth };
+}
+function originFromExit(exitOrigin, heading, lx, lz) {
+  const c = Math.cos(heading), s = Math.sin(heading);
+  return new THREE.Vector3(exitOrigin.x - lx * c - lz * s, 0, exitOrigin.z + lx * s - lz * c);
 }
 function samplePath(dist) {
   if (!samples.length) return { p: new THREE.Vector3(), t: new THREE.Vector3(0, 0, -1) };
@@ -564,71 +611,150 @@ function samplePath(dist) {
   return { p, t: new THREE.Vector3(tx / len, 0, tz / len) };
 }
 
-function finishBlock(b) {
+function finishMesh(b) {
   if (b.lumps.length) {
     const mesh = new THREE.InstancedMesh(lumpGeo, snowMat, b.lumps.length); const d = new THREE.Object3D();
     b.lumps.forEach((l, i) => { d.position.set(l[0], l[1], l[2]); d.scale.set(l[3], l[4], l[5]); d.rotation.set(0, l[6], 0); d.updateMatrix(); mesh.setMatrixAt(i, d.matrix); });
     b.g.add(mesh); b.lumpMesh = mesh;
   }
   b.g.position.copy(b.origin); b.g.rotation.y = b.heading; scene.add(b.g);
-  const wpts = b.localPath.map(([x, z]) => worldPoint(b.origin, b.heading, x, z));
-  b.dist0 = pathEnd; appendPath(wpts); b.dist1 = pathEnd;
   occluders.push(...b.occluders);
   for (const l of b.lamps) lampRefs.push({ pos: l.pos, power: l.power, obj: l.obj, block: b });
 }
+function pathPts(b) { return b.localPath.map(([x, z]) => worldPoint(b.origin, b.heading, x, z)); }
 
-function spawnBlock() {
-  const id = nextId++;
+function rollAheadPlan(id, enterWidth, run, pend) {
   const r = rngFor(id);
-  let kind, dir = 0, width = spawnWidth, length = 0, R = 0, exitWidth = spawnWidth, toAlley = false;
-  if (id === 0) { kind = 'street'; width = 8; length = 22; straightRun = 1; }
-  else if (pending) {
-    kind = pending.kind; dir = pending.dir; toAlley = !!pending.toAlley;
-    width = spawnWidth; exitWidth = pending.exitWidth;
-    if (kind === 'corner') { R = width >= 6 ? 7 : 3.5; }
-    pending = null; straightRun = 0;
+  let kind, dir = 0, width = enterWidth, length = 0, R = 0, exitWidth = enterWidth, toAlley = false;
+  let runAfter = 0, pendingAfter = null;
+  if (id === 0) { kind = 'street'; width = 8; length = 22; exitWidth = 8; runAfter = 1; }
+  else if (pend) {
+    kind = pend.kind; dir = pend.dir; toAlley = !!pend.toAlley;
+    width = enterWidth; exitWidth = pend.exitWidth;
+    if (kind === 'corner') { R = width >= 6 ? 7 : 3.5; exitWidth = width; }
+    runAfter = 0;
   } else {
     kind = width >= 6 ? 'street' : 'alley';
     length = kind === 'street' ? 16 + r() * 8 : 12 + r() * 6;
-    straightRun++;
-    const p = straightRun === 1 ? .28 : straightRun === 2 ? .6 : .9;
+    runAfter = run + 1;
+    const p = runAfter === 1 ? .28 : runAfter === 2 ? .6 : .9;
     if (r() < p) {
       const d = r() < .5 ? -1 : 1;
       if (width >= 6) {
-        if (r() < .5) pending = { kind: 'junction', dir: d, toAlley: true, exitWidth: 2.4 };
-        else pending = { kind: 'corner', dir: d, exitWidth: 8 };
+        if (r() < .5) pendingAfter = { kind: 'junction', dir: d, toAlley: true, exitWidth: 2.4 };
+        else pendingAfter = { kind: 'corner', dir: d, exitWidth: 8 };
       } else {
-        if (r() < .72) pending = { kind: 'junction', dir: d, toAlley: false, exitWidth: 8 };
-        else pending = { kind: 'corner', dir: d, exitWidth: 2.4 };
+        if (r() < .72) pendingAfter = { kind: 'junction', dir: d, toAlley: false, exitWidth: 8 };
+        else pendingAfter = { kind: 'corner', dir: d, exitWidth: 2.4 };
       }
     }
   }
-  const b = { id, kind, dir, width, exitWidth, length, R, toAlley, rng: r, origin: spawnOrigin.clone(), heading: spawnHeading,
-    g: new THREE.Group(), uniqueGeos: [], uniqueMats: [], uniqueTex: [], lumps: [], occluders: [], lamps: [], lights: [], doors: [], exits: [{ dir: 'ahead' }], localPath: [] };
-  if (kind === 'street' || kind === 'alley') buildStraight(b, kind);
-  else if (kind === 'corner') buildCorner(b, dir);
-  else buildJunction(b, dir, toAlley);
-  // exit pose
-  if (kind === 'street' || kind === 'alley') {
-    b.exitOrigin = worldPoint(b.origin, b.heading, 0, b.length);
-    b.exitHeading = b.heading;
-    spawnWidth = width;
-  } else if (kind === 'corner') {
-    const left = dir < 0;
-    b.exitOrigin = worldPoint(b.origin, b.heading, left ? -b.R : b.R, b.R);
-    b.exitHeading = b.heading + (left ? -Math.PI / 2 : Math.PI / 2);
-    spawnWidth = width;
+  return { id, kind, dir, width, length, R, exitWidth, toAlley, straightRunAfter: runAfter, pendingAfter: copyPend(pendingAfter) };
+}
+function rollBehindPlan(id, exitWidth, run, pend) {
+  const r = rngFor(id);
+  let kind, dir = 0, width = exitWidth, length = 0, R = 0, toAlley = false;
+  let runAfter = 0, pendingAfter = null;
+  if (pend) {
+    kind = pend.kind; dir = pend.dir; toAlley = !!pend.toAlley;
+    width = pend.width != null ? pend.width : exitWidth;
+    if (kind === 'corner') { width = exitWidth; R = exitWidth >= 6 ? 7 : 3.5; }
+    runAfter = 0;
   } else {
-    const left = dir < 0, M = b.mouthZ, stub = b.stub, half = width / 2;
-    b.exitOrigin = worldPoint(b.origin, b.heading, left ? -half - stub : half + stub, M);
-    b.exitHeading = b.heading + (left ? -Math.PI / 2 : Math.PI / 2);
-    spawnWidth = exitWidth;
+    kind = exitWidth >= 6 ? 'street' : 'alley';
+    width = exitWidth;
+    length = kind === 'street' ? 16 + r() * 8 : 12 + r() * 6;
+    runAfter = run + 1;
+    const p = runAfter === 1 ? .28 : runAfter === 2 ? .6 : .9;
+    if (r() < p) {
+      const d = r() < .5 ? -1 : 1;
+      if (exitWidth >= 6) {
+        if (r() < .5) pendingAfter = { kind: 'junction', dir: d, toAlley: false, width: 2.4, exitWidth };
+        else pendingAfter = { kind: 'corner', dir: d, width: exitWidth, exitWidth };
+      } else {
+        if (r() < .72) pendingAfter = { kind: 'junction', dir: d, toAlley: true, width: 8, exitWidth };
+        else pendingAfter = { kind: 'corner', dir: d, width: exitWidth, exitWidth };
+      }
+    }
   }
-  finishBlock(b);
+  return { id, kind, dir, width, length, R, exitWidth, toAlley, straightRunAfter: runAfter, pendingAfter: copyPend(pendingAfter) };
+}
+function buildFromPlan(plan) {
+  const b = { id: plan.id, kind: plan.kind, dir: plan.dir, width: plan.width, exitWidth: plan.exitWidth, length: plan.length, R: plan.R, toAlley: plan.toAlley,
+    rng: rngFor(plan.id), origin: new THREE.Vector3(), heading: 0,
+    g: new THREE.Group(), uniqueGeos: [], uniqueMats: [], uniqueTex: [], lumps: [], occluders: [], lamps: [], lights: [], doors: [], exits: [{ dir: 'ahead' }], localPath: [] };
+  if (plan.kind === 'street' || plan.kind === 'alley') buildStraight(b, plan.kind);
+  else if (plan.kind === 'corner') buildCorner(b, plan.dir);
+  else buildJunction(b, plan.dir, plan.toAlley);
+  return b;
+}
+function applyExitPose(b) {
+  const e = exitLocal(b);
+  b.exitOrigin = worldPoint(b.origin, b.heading, e.lx, e.lz);
+  b.exitHeading = b.heading + e.dH;
+}
+function dockToExit(b, exitOrigin, exitHeading) {
+  const e = exitLocal(b);
+  b.heading = exitHeading - e.dH;
+  b.origin.copy(originFromExit(exitOrigin, b.heading, e.lx, e.lz));
+  b.exitOrigin = exitOrigin.clone();
+  b.exitHeading = exitHeading;
+}
+function syncFwd(b, plan) {
+  spawnOrigin = b.exitOrigin.clone(); spawnHeading = b.exitHeading; spawnWidth = plan.exitWidth;
+  if (plan.kind === 'street' || plan.kind === 'alley' || plan.kind === 'corner') spawnWidth = b.width;
+  else spawnWidth = plan.exitWidth;
+  straightRun = plan.straightRunAfter; pending = copyPend(plan.pendingAfter);
+}
+function syncBack(b, plan) {
+  backOrigin = b.origin.clone(); backHeading = b.heading; backWidth = b.width;
+  backStraightRun = plan.straightRunAfter; backPending = copyPend(plan.pendingAfter);
+}
+
+function spawnAhead() {
+  const id = blocks.length ? blocks[blocks.length - 1].id + 1 : 0;
+  let plan = plans.get(id);
+  if (!plan) { plan = rollAheadPlan(id, spawnWidth, straightRun, pending); plans.set(id, plan); }
+  const b = buildFromPlan(plan);
+  b.origin.copy(spawnOrigin); b.heading = spawnHeading; applyExitPose(b);
+  finishMesh(b);
+  const wpts = pathPts(b);
+  b.dist0 = pathEnd; appendPath(wpts); b.dist1 = pathEnd;
   blocks.push(b);
-  spawnOrigin = b.exitOrigin.clone();
-  spawnHeading = b.exitHeading;
-  if (Q.has('debug')) console.log('spawn', id, kind, 'w', width, '->', spawnWidth, 'dist', b.dist0.toFixed(1), '-', b.dist1.toFixed(1));
+  syncFwd(b, plan);
+  if (id === 0) { backOrigin = b.origin.clone(); backHeading = b.heading; backWidth = b.width; backStraightRun = 0; backPending = null; }
+  if (Q.has('debug')) console.log('spawn+', id, plan.kind, 'w', b.width, 'dist', b.dist0.toFixed(1), '-', b.dist1.toFixed(1));
+}
+function spawnBehind() {
+  const id = blocks.length ? blocks[0].id - 1 : -1;
+  let plan = plans.get(id);
+  if (!plan) { plan = rollBehindPlan(id, backWidth, backStraightRun, backPending); plans.set(id, plan); }
+  const b = buildFromPlan(plan);
+  dockToExit(b, backOrigin, backHeading);
+  finishMesh(b);
+  const wpts = pathPts(b);
+  b.dist1 = pathStart; prependPath(wpts); b.dist0 = pathStart;
+  blocks.unshift(b);
+  syncBack(b, plan);
+  if (Q.has('debug')) console.log('spawn-', id, plan.kind, 'w', b.width, 'dist', b.dist0.toFixed(1), '-', b.dist1.toFixed(1));
+}
+function restoreBackFrontier() {
+  if (!blocks.length) return;
+  const b = blocks[0], plan = plans.get(b.id);
+  backOrigin = b.origin.clone(); backHeading = b.heading; backWidth = b.width;
+  if (b.id < 0 && plan) { backStraightRun = plan.straightRunAfter; backPending = copyPend(plan.pendingAfter); }
+  else { backStraightRun = 0; backPending = null; }
+}
+function disposeFirst() {
+  disposeBlock(blocks.shift());
+  restoreBackFrontier();
+}
+function disposeLast() {
+  disposeBlock(blocks.pop());
+  if (!blocks.length) return;
+  const b = blocks[blocks.length - 1], plan = plans.get(b.id);
+  if (plan) syncFwd(b, plan);
+  else { spawnOrigin = b.exitOrigin.clone(); spawnHeading = b.exitHeading; spawnWidth = b.exitWidth; }
 }
 
 function maybeRebase() {
@@ -636,6 +762,7 @@ function maybeRebase() {
   if (cx * cx + cz * cz < REBASE_R * REBASE_R) return false;
   const ox = cx, oz = cz;
   spawnOrigin.x -= ox; spawnOrigin.z -= oz;
+  backOrigin.x -= ox; backOrigin.z -= oz;
   for (const b of blocks) {
     b.origin.x -= ox; b.origin.z -= oz;
     b.exitOrigin.x -= ox; b.exitOrigin.z -= oz;
@@ -683,14 +810,15 @@ function writePrint(i) {
   printFadeArr[i] = pr.fade;
 }
 function stampPrint(k) {
-  const d = Math.max(0, (k - .5) * STEP);                     // land at the trigger dist, never ahead of the walker
-  if (!samples.length) return;
+  const d = (k - .5 * walkDir) * STEP;                        // land just behind the walker in the current direction
+  if (!samples.length || d < pathStart - .2 || d > pathEnd + .2) return;
   const { p, t } = samplePath(d);
+  const tx = t.x * walkDir, tz = t.z * walkDir;
   const left = (k & 1) === 0;
   const r = rngFor(0x91a20 + k);
   const side = (left ? -1 : 1) * (.12 + r() * .04);
   const i = printW; printW = (printW + 1) % PRINT_MAX; if (printAlive < PRINT_MAX) printAlive++;
-  prints[i] = { x: p.x - t.z * side, y: .026, z: p.z + t.x * side, dist: d, yaw: Math.atan2(t.x, t.z) + (left ? -1 : 1) * (.12 + r() * .08), left, fade: 1, k };
+  prints[i] = { x: p.x - tz * side, y: .026, z: p.z + tx * side, dist: d, yaw: Math.atan2(tx, tz) + (left ? -1 : 1) * (.12 + r() * .08), left, fade: 1, k };
   writePrint(i);
   printMesh.instanceMatrix.needsUpdate = true; printGeo.attributes.aFade.needsUpdate = true;
 }
@@ -698,11 +826,10 @@ function updatePrints(at) {
   let dirty = false;
   for (let i = 0; i < PRINT_MAX; i++) {
     const pr = prints[i]; if (!pr) continue;
-    const behind = at - pr.dist;
+    const along = Math.abs(at - pr.dist);
     let fade = 1;
-    if (behind < -.2) fade = 0;
-    else if (behind > PRINT_KILL) fade = 0;
-    else if (behind > PRINT_FADE) fade = 1 - (behind - PRINT_FADE) / (PRINT_KILL - PRINT_FADE);
+    if (along > PRINT_KILL) fade = 0;
+    else if (along > PRINT_FADE) fade = 1 - (along - PRINT_FADE) / (PRINT_KILL - PRINT_FADE);
     if (fade !== pr.fade) { pr.fade = fade; if (fade <= 0) prints[i] = null; writePrint(i); dirty = true; }
   }
   if (dirty) { printMesh.instanceMatrix.needsUpdate = true; printGeo.attributes.aFade.needsUpdate = true; }
@@ -715,8 +842,15 @@ function clearPrints() {
 function seedPrints(at) {
   clearPrints();
   const kNow = Math.floor(at / STEP + .5);
-  const k0 = Math.max(0, kNow - PRINT_MAX);
-  for (let k = k0; k < kNow; k++) stampPrint(k);                // already-landed steps only; never ahead
+  const kMin = Math.ceil(pathStart / STEP);
+  const kMax = Math.floor(pathEnd / STEP);
+  if (walkDir > 0) {
+    const k0 = Math.max(kMin, kNow - PRINT_MAX);
+    for (let k = k0; k < kNow; k++) stampPrint(k);
+  } else {
+    const k1 = Math.min(kMax, kNow + PRINT_MAX);
+    for (let k = kNow + 1; k <= k1; k++) stampPrint(k);
+  }
   lastK = kNow;
 }
 function rebasePrints(ox, oz) {
@@ -726,10 +860,15 @@ function rebasePrints(ox, oz) {
 
 function updateRibbon(dist) {}
 
-function ensureWorld(dist) {
-  while (pathEnd < dist + LOOK_AHEAD) spawnBlock();
-  while (blocks.length > 2 && blocks[0].dist1 < dist - KEEP_BEHIND) disposeBlock(blocks.shift());
-  trimPath(dist - KEEP_BEHIND - 8);
+function ensureWorld(at) {
+  const ahead = at + walkDir * LOOK_AHEAD, behind = at - walkDir * KEEP_BEHIND;
+  const lo = Math.min(ahead, behind), hi = Math.max(ahead, behind);
+  let guard = 0;
+  if (walkDir > 0) { while (pathEnd < ahead + 1 && guard++ < 40) spawnAhead(); }
+  else { while (pathStart > ahead - 1 && guard++ < 40) spawnBehind(); }
+  while (blocks.length > 2 && blocks[0].dist1 < lo - 8) disposeFirst();
+  while (blocks.length > 2 && blocks[blocks.length - 1].dist0 > hi + 8) disposeLast();
+  trimPath(lo - 16, hi + 16);
 }
 
 // ---------- falling snow ----------
@@ -1064,7 +1203,8 @@ const GUIDE_KEY = 'snow-walk-look-hint-2', GUIDE_SEC = 4;
 let guideAge = null;
 const pauseBtn = document.getElementById('pause');
 function updatePauseBtn() {
-  pauseBtn.textContent = (session && userPaused && !quitting) ? 'GO' : 'PAUSE';
+  if (roomId) return;
+  pauseBtn.textContent = !session || quitting ? 'PAUSE' : lookBackStop ? 'TURN' : (userPaused ? 'GO' : 'PAUSE');
 }
 function hideGuide() { guide.style.display = 'none'; guide.style.opacity = '0'; guideAge = null; }
 function maybeShowGuide() {
@@ -1110,16 +1250,36 @@ function resetLook() {
 }
 function lookYawAbs() { return Math.abs(wrapAngle(lookYaw)); }
 function syncLookBack() {
-  if (lookReturnAge != null) { lookBackStop = false; return; }
-  const a = lookYawAbs();
-  if (lookBackStop) { if (a <= LOOK_GO_YAW) lookBackStop = false; }
-  else if (a >= LOOK_STOP_YAW) lookBackStop = true;
+  const was = lookBackStop;
+  if (roomId) { lookBackStop = false; if (was) updatePauseBtn(); return; }
+  if (lookReturnAge != null) lookBackStop = false;
+  else {
+    const a = lookYawAbs();
+    if (lookBackStop) { if (a <= LOOK_GO_YAW) lookBackStop = false; }
+    else if (a >= LOOK_STOP_YAW) lookBackStop = true;
+  }
+  if (lookBackStop !== was) updatePauseBtn();
+}
+function flipWalk() {
+  if (!session || quitting || roomId) return;
+  walkDir = -walkDir;
+  lookYaw = wrapAngle(lookYaw + Math.PI);
+  lookBackStop = false;
+  lookReturnAge = null;
+  setUserPaused(false);
+  startLookReturn();
+  updatePauseBtn();
+  placeCamera();
+  camera.updateMatrixWorld();
+  console.log('flip', walkDir > 0 ? 'forward' : 'back', 'dist', dist.toFixed(2), 'yaw', (lookYaw * 180 / Math.PI).toFixed(1));
 }
 function requestGo() {
-  if (!session || quitting) return;
+  if (!session || quitting || roomId) return;
+  if (lookBackStop) { flipWalk(); return; }
   setUserPaused(false);
   lookBackStop = false;
   startLookReturn();
+  updatePauseBtn();
 }
 tap.addEventListener('pointerdown', (e) => { e.stopPropagation(); beginSession(); });
 
@@ -1189,17 +1349,20 @@ function placeCamera() {
   ensureWorld(dist);
   tickPace(time);
   const s = dist / STEP, yaw = lookAround(time), bob = Q.has('nobob') ? 0 : userPauseMul;
-  const here = samplePath(dist), ahead = samplePath(dist + 3.2);
-  const right = new THREE.Vector3(-here.t.z, 0, here.t.x);
+  const here = samplePath(dist), ahead = samplePath(dist + walkDir * 3.2);
+  const right = new THREE.Vector3(-here.t.z * walkDir, 0, here.t.x * walkDir);
   camera.position.copy(here.p).addScaledVector(right, bob ? .03 * Math.sin(Math.PI * s) * bob : 0).setY(1.62 + (bob ? .035 * Math.cos(2 * Math.PI * s) * bob : 0));
   look.copy(ahead.p); look.y = 1.35; camera.up.copy(UP); camera.lookAt(look);
   if (bob) { camera.rotateZ(.012 * Math.sin(Math.PI * s) * bob); camera.rotateX(.008 * Math.cos(2 * Math.PI * s) * bob); }
   if (yaw) camera.rotateY(yaw);
   if (!Q.has('lookdown')) { camera.rotateY(wrapAngle(lookYaw)); camera.rotateX(lookPitch); }
-  if (Q.has('lookdown')) { camera.position.y = .9; look.copy(here.p).addScaledVector(here.t, 1.8).setY(0); camera.up.copy(UP); camera.lookAt(look); }
+  if (Q.has('lookdown')) { camera.position.y = .9; look.copy(here.p).addScaledVector(here.t, walkDir * 1.8).setY(0); camera.up.copy(UP); camera.lookAt(look); }
   const k = Math.floor(s + .5);
-  if (k > lastK) {
+  if (walkDir > 0 && k > lastK) {
     for (let i = lastK + 1; i <= k; i++) stampPrint(i);
+    lastK = k; footstep();
+  } else if (walkDir < 0 && k < lastK) {
+    for (let i = lastK - 1; i >= k; i--) stampPrint(i);
     lastK = k; footstep();
   }
   maybeRebase();
@@ -1216,15 +1379,16 @@ function renderFrame() {
 
 function resetWorld() {
   while (blocks.length) disposeBlock(blocks.shift());
-  samples.length = 0; pathEnd = 0; nextId = 0; rebaseCount = 0;
+  samples.length = 0; pathEnd = 0; pathStart = 0; rebaseCount = 0; plans.clear();
   spawnHeading = Math.PI; spawnOrigin = new THREE.Vector3(); spawnWidth = 8; straightRun = 0; pending = null;
+  backHeading = Math.PI; backOrigin = new THREE.Vector3(); backWidth = 8; backStraightRun = 0; backPending = null;
   occluders.length = 0; lampRefs.length = 0;
 }
 function resetWalk(toT = 0) {
-  time = toT; dist = distAt(time); lastK = Math.floor(dist / STEP + .5); lastPacePhase = 'walk';
+  time = toT; dist = distAt(time); lastK = Math.floor(dist / STEP + .5); lastPacePhase = 'walk'; walkDir = 1;
   userPaused = false; userPauseMul = 1; heldPace = paceAt(time); speed = speedTarget;
   weatherAmt = 0; weatherTarget = 0; resetLook(); hideGuide();
-  roomId = null; roomTrans = null; offerRamen = null; musicScene = 'street'; musicGen++;
+  roomId = null; roomTrans = null; offerRamen = null; roomPose = 'stand'; roomSeat = null; roomMove = null; musicScene = 'street'; musicGen++;
   if (enterBtn) enterBtn.style.display = 'none';
   if (speedEl) speedEl.style.display = '';
   resetWorld(); ensureWorld(dist); seedPrints(dist); updateRibbon(dist); updatePrints(dist); placeCamera(); camera.updateMatrixWorld();
@@ -1275,7 +1439,7 @@ function stepMotion(dt) {
   if (session && !quitting) {
     if (!userPaused && !lookBackStop) { time += dt; heldPace = paceAt(time); }
     fadeIn += dt;
-    dist += speed * heldPace * userPauseMul * dt;
+    dist += walkDir * speed * heldPace * userPauseMul * dt;
   }
   tickGuide(dt);
 }
@@ -1291,10 +1455,16 @@ const RAMEN_SEATS = [
   { id: 'seat-5', x: 1.7, y: .5, z: .72, yaw: Math.PI },
   { id: 'cook', x: .15, y: 0, z: -1.05, yaw: 0 },
 ];
+const RAMEN_DOOR = { id: 'door', x: 0, y: 1.62, z: 1.95, yaw: Math.PI };
+const RAMEN_SIT_PITCH = 12 * Math.PI / 180, RAMEN_STAND_PITCH = -12 * Math.PI / 180, ROOM_SIT_SEC = 1.5;
 const enterBtn = document.getElementById('enter');
 const speedEl = document.getElementById('speed');
-let roomId = null, roomTrans = null, offerRamen = null;
-const room = { id: 'ramen', scene: null, seat: RAMEN_SEATS.find((s) => s.id === 'player'), anchors: RAMEN_SEATS, enter: () => beginEnter('ramen'), exit: () => beginExit() };
+let roomId = null, roomTrans = null, offerRamen = null, roomPose = 'stand', roomSeat = null, roomMove = null;
+const room = { id: 'ramen', scene: null, door: RAMEN_DOOR, seat: RAMEN_SEATS.find((s) => s.id === 'player'), anchors: RAMEN_SEATS, enter: () => beginEnter('ramen'), exit: () => beginExit(), sit: () => beginRoomMove('sit'), stand: () => beginRoomMove('stand') };
+function freeRamenSeat() {
+  return RAMEN_SEATS.find((s) => s.id === 'player') || RAMEN_SEATS.find((s) => s.id !== 'cook' && s.id !== 'seat-5');
+}
+function roomAnchor() { return roomPose === 'sit' ? (roomSeat || freeRamenSeat()) : RAMEN_DOOR; }
 function menuTex(title, lines) {
   return ct(mk(256, 320, (g, w, h) => {
     g.fillStyle = '#e8d4a8'; g.fillRect(0, 0, w, h);
@@ -1458,7 +1628,7 @@ function buildRamenRoom() {
   const cook = silhouette(.15, 0, -1.08, 0, false);
   const guest = silhouette(1.7, 0, .72, Math.PI, true);
   room.scene = scn; room.mats = mats; room.steamMat = steamMat; room.winMat = winMat; room.cook = cook; room.noren = noren;
-  room.seat = RAMEN_SEATS.find((s) => s.id === 'player'); room.anchors = RAMEN_SEATS;
+  room.seat = RAMEN_SEATS.find((s) => s.id === 'player'); room.anchors = RAMEN_SEATS; room.door = RAMEN_DOOR;
   return room;
 }
 function nearestRamen(at) {
@@ -1475,17 +1645,23 @@ function nearestRamen(at) {
 function updateOffer() {
   const near = (session && !roomId && !roomTrans && !quitting) ? nearestRamen(dist) : null;
   offerRamen = (near && near.gap <= ENTER_RANGE) ? near : null;
-  enterBtn.style.display = offerRamen ? '' : 'none';
   const t = flakeClock.elapsedTime;
   for (const b of blocks) for (const d of b.doors) if (d.noren) d.noren.rotation.z = .03 * Math.sin(t * 1.4 + d.along);
   if (offerRamen && ac_ && !trackBuf.has(RAMEN_TRACK.id)) decodeTrack(RAMEN_TRACK).then((buf) => trackBuf.set(RAMEN_TRACK.id, buf)).catch(() => {});
+  updateRoomHud();
 }
 function updateRoomHud() {
   const inside = !!roomId;
   speedEl.style.display = inside ? 'none' : '';
-  enterBtn.style.display = (!inside && offerRamen && !quitting) ? '' : 'none';
-  if (inside) pauseBtn.textContent = 'EXIT';
-  else updatePauseBtn();
+  if (inside) {
+    enterBtn.textContent = roomPose === 'sit' ? 'STAND' : 'SIT';
+    enterBtn.style.display = quitting ? 'none' : '';
+    pauseBtn.textContent = 'EXIT';
+  } else {
+    enterBtn.textContent = 'ENTER RAMEN';
+    enterBtn.style.display = (offerRamen && !quitting) ? '' : 'none';
+    updatePauseBtn();
+  }
 }
 function roomFadeValue() {
   if (!roomTrans) return 1;
@@ -1493,13 +1669,50 @@ function roomFadeValue() {
   return k < .5 ? 1 - k * 2 : (k - .5) * 2;
 }
 function placeRoomCamera() {
-  const seat = room.seat;
+  if (roomMove) {
+    const u = smooth01(Math.min(1, roomMove.age / roomMove.dur));
+    const a = roomMove.from, b = roomMove.to;
+    const yaw = a.yaw + wrapAngle(b.yaw - a.yaw) * u;
+    const pitch = a.pitch + (b.pitch - a.pitch) * u;
+    camera.position.set(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u);
+    camera.up.copy(UP);
+    look.set(camera.position.x + Math.sin(yaw) * 2, camera.position.y - .08 + Math.sin(pitch) * 2, camera.position.z + Math.cos(yaw) * 2);
+    camera.lookAt(look);
+    return;
+  }
+  const seat = roomAnchor();
   camera.position.set(seat.x, seat.y, seat.z);
   camera.up.copy(UP);
   look.set(seat.x + Math.sin(seat.yaw) * 2, seat.y - .08, seat.z + Math.cos(seat.yaw) * 2);
   camera.lookAt(look);
   camera.rotateY(wrapAngle(lookYaw));
   camera.rotateX(lookPitch);
+}
+function beginRoomMove(toPose) {
+  if (!roomId || roomMove || toPose === roomPose) return false;
+  const cur = roomAnchor();
+  const fromYaw = cur.yaw + lookYaw, fromPitch = lookPitch;
+  roomPose = toPose;
+  roomSeat = toPose === 'sit' ? freeRamenSeat() : null;
+  const dest = roomAnchor();
+  const toYaw = dest.yaw, toPitch = toPose === 'sit' ? RAMEN_SIT_PITCH : RAMEN_STAND_PITCH;
+  roomMove = {
+    from: { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: fromYaw, pitch: fromPitch },
+    to: { x: dest.x, y: dest.y, z: dest.z, yaw: toYaw, pitch: toPitch },
+    age: 0, dur: ROOM_SIT_SEC,
+  };
+  lookYaw = 0; lookPitch = toPitch; lookReturnAge = null; ptr = null;
+  updateRoomHud();
+  return true;
+}
+function tickRoomMove(dt) {
+  if (!roomMove) return;
+  roomMove.age += dt;
+  if (roomMove.age >= roomMove.dur) {
+    lookYaw = 0; lookPitch = roomMove.to.pitch;
+    roomMove = null;
+    updateRoomHud();
+  }
 }
 function tickRoom(dt) {
   if (!room.scene) return;
@@ -1512,22 +1725,24 @@ function tickRoom(dt) {
 function doEnter(id) {
   buildRamenRoom();
   roomId = id || 'ramen';
-  lookYaw = 0; lookPitch = 12 * Math.PI / 180; lookReturnAge = null; lookBackStop = false; ptr = null;
+  roomPose = 'stand'; roomSeat = null; roomMove = null;
+  lookYaw = 0; lookPitch = RAMEN_STAND_PITCH; lookReturnAge = null; lookBackStop = false; ptr = null;
   updateRoomHud();
   placeRoomCamera();
   camera.updateMatrixWorld();
-  console.log('enter', roomId, 'at', dist.toFixed(2));
+  console.log('enter', roomId, 'stand at door', 'dist', dist.toFixed(2), 'dir', walkDir);
 }
 function doExit() {
   const d = dist;
   roomId = null;
+  roomMove = null; roomPose = 'stand'; roomSeat = null;
   lookYaw = lookPitch = 0; lookReturnAge = null; lookBackStop = false; ptr = null;
   setUserPaused(true);
   userPauseMul = 0;
   updateRoomHud();
   placeCamera();
   camera.updateMatrixWorld();
-  console.log('exit ramen', 'dist', d.toFixed(2), 'paused');
+  console.log('exit ramen', 'dist', d.toFixed(2), 'paused', 'dir', walkDir);
 }
 function beginEnter(id = 'ramen') {
   if (roomId || roomTrans || !session || quitting) return false;
@@ -1563,7 +1778,7 @@ renderer.setAnimationLoop(() => {
   } else {
     tickRoomTrans(dt);
     if (roomId || (roomTrans && roomTrans.to !== 'street')) {
-      tickLook(dt); if (roomId) tickRoom(dt); fadeIn += dt;
+      tickLook(dt); if (roomId) { tickRoom(dt); tickRoomMove(dt); } fadeIn += dt;
     } else { stepMotion(dt); updateOffer(); }
     post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN)) * roomFadeValue();
   }
@@ -1585,10 +1800,15 @@ pauseBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   if (!session || quitting) return;
   if (roomId) beginExit();
+  else if (lookBackStop) flipWalk();
   else if (userPaused) requestGo();
   else setUserPaused(true);
 });
-enterBtn.addEventListener('click', (e) => { e.stopPropagation(); beginEnter('ramen'); });
+enterBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (roomId) beginRoomMove(roomPose === 'sit' ? 'stand' : 'sit');
+  else beginEnter('ramen');
+});
 
 const canvasEl = renderer.domElement;
 function onPtrDown(e) {
@@ -1625,7 +1845,8 @@ function onPtrUp(e) {
   const dx = x - p.x0, dy = y - p.y0, elapsed = performance.now() - p.t0;
   const mode = p.mode || (Math.hypot(dx, dy) < AXIS_PX ? 'tap' : 'look');
   if (mode === 'look' && !lookBackStop && !roomId) startLookReturn();
-  window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), paused: userPaused };
+  else if (mode === 'tap' && lookBackStop && !roomId) flipWalk();
+  window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), paused: userPaused, dir: walkDir };
 }
 canvasEl.addEventListener('pointerdown', onPtrDown);
 canvasEl.addEventListener('pointermove', onPtrMove);
@@ -1642,6 +1863,7 @@ window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     if (!session) beginSession();
     else if (roomId) return;
+    else if (!quitting && lookBackStop) flipWalk();
     else if (!quitting) setUserPaused(!userPaused);
   } else if (c === 'Escape') {
     if (e.repeat) return;
@@ -1649,7 +1871,7 @@ window.addEventListener('keydown', (e) => {
   } else if (c === 'KeyE') {
     e.preventDefault();
     if (e.repeat || !session || quitting) return;
-    if (roomId) beginExit();
+    if (roomId) beginRoomMove(roomPose === 'sit' ? 'stand' : 'sit');
     else if (offerRamen) beginEnter('ramen');
   } else if (c === 'KeyS') {
     e.preventDefault();
@@ -1689,18 +1911,22 @@ window.__walk = {
     const ev = eventAt(t);
     return { t, dist, pace: +paceAt(t).toFixed(3), event: ev && ev.type, speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, blocks: blocks.length, kind: here && here.kind, dir: here && here.dir, geos: mem.geometries, textures: mem.textures, calls: info.render.calls, cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), types: blocks.map((b) => b.kind + (b.dir < 0 ? 'L' : b.dir > 0 ? 'R' : '')) };
   },
-  advance(dt) {
+  advance(dt, draw = true) {
     fadeIn = 1;
     if (!session) { session = true; walking = true; }
     stepMotion(dt);
-    placeCamera(); camera.updateMatrixWorld(); renderFrame();
-    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), v: +(speed * heldPace * userPauseMul).toFixed(4), yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4) };
+    placeCamera(); camera.updateMatrixWorld();
+    if (draw !== false) renderFrame();
+    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), v: +(speed * heldPace * userPauseMul).toFixed(4), dir: walkDir, yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4) };
   },
   pause() { setUserPaused(true); return window.__walk.state; },
   resume() { setUserPaused(false); return window.__walk.state; },
   go() { requestGo(); return window.__walk.state; },
   enter(id) { beginEnter(id || 'ramen'); return window.__walk.state; },
   leave() { beginExit(); return window.__walk.state; },
+  sit() { beginRoomMove('sit'); return window.__walk.state; },
+  stand() { beginRoomMove('stand'); return window.__walk.state; },
+  flip() { flipWalk(); return window.__walk.state; },
   room,
   doors() {
     return blocks.flatMap((b) => b.doors.map((d) => ({ kind: d.kind, side: d.side, dist: +(b.dist0 + d.along).toFixed(2), along: +d.along.toFixed(2), block: b.id, gap: +Math.abs((b.dist0 + d.along) - dist).toFixed(2) })));
@@ -1755,7 +1981,7 @@ window.__walk = {
     });
     return out;
   },
-  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, room: roomId, offer: offerRamen && { dist: +offerRamen.dist.toFixed(2), gap: +offerRamen.gap.toFixed(2), side: offerRamen.side }, enter: enterBtn.style.display !== 'none', music: curSlot && curSlot.track.id, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, dir: walkDir, pose: roomId ? roomPose : null, pathStart: +pathStart.toFixed(2), pathEnd: +pathEnd.toFixed(2), pause: pauseBtn.textContent, camY: +camera.position.y.toFixed(3), fwd: (()=>{ const d = new THREE.Vector3(); camera.getWorldDirection(d); return [+d.x.toFixed(3), +d.y.toFixed(3), +d.z.toFixed(3)]; })(), room: roomId, offer: offerRamen && { dist: +offerRamen.dist.toFixed(2), gap: +offerRamen.gap.toFixed(2), side: offerRamen.side }, enter: enterBtn.style.display !== 'none', music: curSlot && curSlot.track.id, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && walkDir * (dist - pr.dist) >= -0.05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && walkDir * (dist - pr.dist) < -0.05 ? 1 : 0), 0), printDists: prints.filter((pr) => pr && pr.fade > 0).map((pr) => +pr.dist.toFixed(2)), blocksKept: blocks.length, behind: blocks.length ? +(walkDir * (dist - (walkDir > 0 ? blocks[0].dist0 : blocks[blocks.length - 1].dist1))).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
   get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, scene: musicScene, gain: curSlot ? +curSlot.gain.gain.value.toFixed(3) : 0, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
