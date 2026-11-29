@@ -990,8 +990,10 @@ hud.addEventListener('click', (e) => e.stopPropagation());
 let walking = false, session = false, userPaused = false, userPauseMul = 1, heldPace = 1, quitting = false, quitAge = 0;
 const PAUSE_SEC = .6, QUIT_SEC = 1;
 const LOOK_PITCH_MAX = 75 * Math.PI / 180, LOOK_RETURN = 3, LOOK_KEY_RATE = 1.6;
+const LOOK_STOP_YAW = 100 * Math.PI / 180, LOOK_GO_YAW = 80 * Math.PI / 180;
 const FLICK_PX = 60, FLICK_MS = 260, AXIS_PX = 12;
 let lookYaw = 0, lookPitch = 0, lookReturnAge = null, lookReturnYaw0 = 0, lookReturnPitch0 = 0;
+let lookBackStop = false;
 let ptr = null;
 const heldLook = { left: false, right: false, up: false, down: false };
 function wrapAngle(a) { a = (a + Math.PI) % (Math.PI * 2); if (a < 0) a += Math.PI * 2; return a - Math.PI; }
@@ -1019,7 +1021,7 @@ function tickGuide(dt) {
 function yawSens() { return (Math.PI * 1.1) / Math.max(200, window.innerWidth); }          // ~200° per screen width, so one swipe can look back
 function pitchSens() { return LOOK_PITCH_MAX / Math.max(160, window.innerHeight * .5); }  // 75° per half height
 function startLookReturn() {
-  if (anyLookKey()) return;
+  if (anyLookKey() || lookBackStop) return;
   lookYaw = wrapAngle(lookYaw);
   if (Math.abs(lookYaw) < 1e-4 && Math.abs(lookPitch) < 1e-4) { lookYaw = lookPitch = 0; lookReturnAge = null; return; }
   lookReturnYaw0 = lookYaw; lookReturnPitch0 = lookPitch; lookReturnAge = 0;
@@ -1041,8 +1043,21 @@ function tickLook(dt) {
   if (u >= 1) { lookYaw = lookPitch = 0; lookReturnAge = null; }
 }
 function resetLook() {
-  ptr = null; lookYaw = lookPitch = 0; lookReturnAge = null;
+  ptr = null; lookYaw = lookPitch = 0; lookReturnAge = null; lookBackStop = false;
   heldLook.left = heldLook.right = heldLook.up = heldLook.down = false;
+}
+function lookYawAbs() { return Math.abs(wrapAngle(lookYaw)); }
+function syncLookBack() {
+  if (lookReturnAge != null) { lookBackStop = false; return; }
+  const a = lookYawAbs();
+  if (lookBackStop) { if (a <= LOOK_GO_YAW) lookBackStop = false; }
+  else if (a >= LOOK_STOP_YAW) lookBackStop = true;
+}
+function requestGo() {
+  if (!session || quitting) return;
+  setUserPaused(false);
+  lookBackStop = false;
+  startLookReturn();
 }
 tap.addEventListener('pointerdown', (e) => { e.stopPropagation(); beginSession(); });
 
@@ -1111,12 +1126,12 @@ ensureWorld(dist); seedPrints(dist); updateRibbon(dist); updatePrints(dist);
 function placeCamera() {
   ensureWorld(dist);
   tickPace(time);
-  const s = dist / STEP, yaw = lookAround(time), bob = !Q.has('nobob');
+  const s = dist / STEP, yaw = lookAround(time), bob = Q.has('nobob') ? 0 : userPauseMul;
   const here = samplePath(dist), ahead = samplePath(dist + 3.2);
   const right = new THREE.Vector3(-here.t.z, 0, here.t.x);
-  camera.position.copy(here.p).addScaledVector(right, bob ? .03 * Math.sin(Math.PI * s) : 0).setY(1.62 + (bob ? .035 * Math.cos(2 * Math.PI * s) : 0));
+  camera.position.copy(here.p).addScaledVector(right, bob ? .03 * Math.sin(Math.PI * s) * bob : 0).setY(1.62 + (bob ? .035 * Math.cos(2 * Math.PI * s) * bob : 0));
   look.copy(ahead.p); look.y = 1.35; camera.up.copy(UP); camera.lookAt(look);
-  if (bob) { camera.rotateZ(.012 * Math.sin(Math.PI * s)); camera.rotateX(.008 * Math.cos(2 * Math.PI * s)); }
+  if (bob) { camera.rotateZ(.012 * Math.sin(Math.PI * s) * bob); camera.rotateX(.008 * Math.cos(2 * Math.PI * s) * bob); }
   if (yaw) camera.rotateY(yaw);
   if (!Q.has('lookdown')) { camera.rotateY(wrapAngle(lookYaw)); camera.rotateX(lookPitch); }
   if (Q.has('lookdown')) { camera.position.y = .9; look.copy(here.p).addScaledVector(here.t, 1.8).setY(0); camera.up.copy(UP); camera.lookAt(look); }
@@ -1181,15 +1196,17 @@ function finishQuit() {
 function stepMotion(dt) {
   if (Math.abs(speed - speedTarget) > 1e-4) speed += (speedTarget - speed) * (1 - Math.exp(-dt / .55));
   else speed = speedTarget;
-  const want = (session && !userPaused && !quitting) ? 1 : 0;
+  tickLook(dt);
+  syncLookBack();
+  const want = (session && !userPaused && !lookBackStop && !quitting) ? 1 : 0;
   if (want === 0 && userPauseMul > 0) userPauseMul = Math.max(0, userPauseMul - dt / PAUSE_SEC);
   else if (want === 1 && userPauseMul < 1) userPauseMul = Math.min(1, userPauseMul + dt / PAUSE_SEC);
   if (session && !quitting) {
-    if (!userPaused) { time += dt; heldPace = paceAt(time); }
+    if (!userPaused && !lookBackStop) { time += dt; heldPace = paceAt(time); }
     fadeIn += dt;
     dist += speed * heldPace * userPauseMul * dt;
   }
-  tickLook(dt); tickGuide(dt);
+  tickGuide(dt);
 }
 
 renderer.setAnimationLoop(() => {
@@ -1249,8 +1266,8 @@ function onPtrUp(e) {
   const dx = x - p.x0, dy = y - p.y0, elapsed = performance.now() - p.t0;
   const mode = p.mode || (Math.hypot(dx, dy) < AXIS_PX ? 'tap' : 'look');
   const flick = mode === 'look' && elapsed <= FLICK_MS && Math.abs(dy) >= FLICK_PX && Math.abs(dy) > Math.abs(dx);
-  if (flick) setUserPaused(dy > 0);
-  if (mode === 'look') startLookReturn();
+  if (flick) { if (dy > 0) setUserPaused(true); else requestGo(); }
+  else if (mode === 'look' && !lookBackStop) startLookReturn();
   window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), flick, paused: userPaused };
 }
 canvasEl.addEventListener('pointerdown', onPtrDown);
@@ -1276,7 +1293,7 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat && session && !quitting) setUserPaused(true);
   } else if (c === 'KeyW') {
     e.preventDefault();
-    if (!e.repeat && session && !quitting) setUserPaused(false);
+    if (!e.repeat && session && !quitting) requestGo();
   } else if (c === 'ArrowLeft' || c === 'KeyA') {
     e.preventDefault(); heldLook.left = true;
   } else if (c === 'ArrowRight' || c === 'KeyD') {
@@ -1312,15 +1329,23 @@ window.__walk = {
     if (!session) { session = true; walking = true; }
     stepMotion(dt);
     placeCamera(); camera.updateMatrixWorld(); renderFrame();
-    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, mul: +userPauseMul.toFixed(3), yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4) };
+    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), v: +(speed * heldPace * userPauseMul).toFixed(4), yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4) };
   },
   pause() { setUserPaused(true); return window.__walk.state; },
   resume() { setUserPaused(false); return window.__walk.state; },
+  go() { requestGo(); return window.__walk.state; },
+  setLook(yaw, pitch) {
+    if (yaw != null) lookYaw = yaw;
+    if (pitch != null) lookPitch = pitch;
+    lookReturnAge = null;
+    syncLookBack();
+    return window.__walk.state;
+  },
   quit() { beginQuit(); return { quitting, t: time, dist }; },
   start() { beginSession(); return window.__walk.state; },
   setSpeed(v, persist = false) { setWalkSpeed(v, persist); },
   setRes(h, persist = false) { setInternalRes(h, persist); },
-  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', hintText: hint.textContent, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', hintText: hint.textContent, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
   get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
