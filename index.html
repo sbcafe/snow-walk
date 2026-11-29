@@ -12,9 +12,7 @@
   #tap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;
        color:#d8f0ff;font:600 22px/1.6 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.25em;background:rgba(4,8,22,.5);text-shadow:0 0 12px #4af}
   #tap small{display:block;font-size:12px;letter-spacing:.15em;opacity:.7}
-  #hint{position:fixed;left:0;right:0;bottom:18%;z-index:1;display:none;text-align:center;pointer-events:none;
-        color:#d8f0ff;font:600 13px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.22em;text-shadow:0 0 10px #4af}
-  @media (max-width:480px){ #hint,#guide{font-size:11px;letter-spacing:.14em;bottom:16%} }
+  @media (max-width:480px){ #guide{font-size:11px;letter-spacing:.14em;bottom:16%} }
   #guide{position:fixed;left:0;right:0;bottom:22%;z-index:1;display:none;text-align:center;pointer-events:none;
         color:#d8f0ff;font:600 12px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.16em;text-shadow:0 0 10px #4af;opacity:0}
   #hud{position:fixed;top:8px;right:8px;z-index:2;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;
@@ -47,8 +45,7 @@
   <button type="button" id="pause">PAUSE</button>
   <button type="button" id="quit">QUIT</button>
 </div>
-<div id="hint">FLICK UP TO WALK</div>
-<div id="guide">DRAG TO LOOK · FLICK DOWN TO STOP</div>
+<div id="guide">DRAG TO LOOK</div>
 <script type="module">
 import * as THREE from 'three';
 
@@ -980,7 +977,7 @@ let walking = false, session = false, userPaused = false, userPauseMul = 1, held
 const PAUSE_SEC = .6, QUIT_SEC = 1;
 const LOOK_PITCH_MAX = 75 * Math.PI / 180, LOOK_RETURN = 3, LOOK_KEY_RATE = 1.6;
 const LOOK_STOP_YAW = 100 * Math.PI / 180, LOOK_GO_YAW = 80 * Math.PI / 180;
-const FLICK_PX = 60, FLICK_MS = 260, AXIS_PX = 12;
+const AXIS_PX = 12;
 let lookYaw = 0, lookPitch = 0, lookReturnAge = null, lookReturnYaw0 = 0, lookReturnPitch0 = 0;
 let lookBackStop = false;
 let ptr = null;
@@ -988,13 +985,11 @@ const heldLook = { left: false, right: false, up: false, down: false };
 function wrapAngle(a) { a = (a + Math.PI) % (Math.PI * 2); if (a < 0) a += Math.PI * 2; return a - Math.PI; }
 function anyLookKey() { return heldLook.left || heldLook.right || heldLook.up || heldLook.down; }
 const tap = document.getElementById('tap');
-const hint = document.getElementById('hint');
 const guide = document.getElementById('guide');
 const GUIDE_KEY = 'snow-walk-look-hint-2', GUIDE_SEC = 4;
 let guideAge = null;
 const pauseBtn = document.getElementById('pause');
-function updateHint() {
-  hint.style.display = (session && userPaused && !quitting) ? 'block' : 'none';
+function updatePauseBtn() {
   pauseBtn.textContent = (session && userPaused && !quitting) ? 'GO' : 'PAUSE';
 }
 function hideGuide() { guide.style.display = 'none'; guide.style.opacity = '0'; guideAge = null; }
@@ -1160,28 +1155,28 @@ function setUserPaused(on) {
   on = !!on; if (on === userPaused) return;
   if (on) heldPace = paceAt(time);
   userPaused = on;
-  updateHint();
+  updatePauseBtn();
   console.log(on ? 'paused' : 'resumed', 't', time.toFixed(2), 'dist', dist.toFixed(2), 'heldPace', heldPace.toFixed(2));
 }
 function beginSession() {
   if (quitting) return;
   session = true; walking = true; quitting = false; quitAge = 0;
   userPaused = false; userPauseMul = 1; heldPace = paceAt(time);
-  fadeIn = 0; tap.style.display = 'none'; updateHint(); maybeShowGuide();
+  fadeIn = 0; tap.style.display = 'none'; updatePauseBtn(); maybeShowGuide();
   if (!ac_) startAudio();
   else { ac_.resume(); restartPlaylist(); }
   console.log('session start', 't', time.toFixed(2), 'dist', dist.toFixed(2));
 }
 function beginQuit() {
   if (!session || quitting) return;
-  quitting = true; walking = false; userPaused = true; updateHint();
+  quitting = true; walking = false; userPaused = true; updatePauseBtn();
   stopPlaylist(QUIT_SEC);
   console.log('quit', 't', time.toFixed(2), 'dist', dist.toFixed(2));
 }
 function finishQuit() {
   resetWalk(0);
   session = false; walking = false; quitting = false; quitAge = 0;
-  fadeIn = FADE_IN; tap.style.display = 'flex'; updateHint();
+  fadeIn = FADE_IN; tap.style.display = 'flex'; updatePauseBtn();
   post.material.uniforms.uFade.value = 1;
   console.log('quit done, ready at start');
 }
@@ -1264,10 +1259,8 @@ function onPtrUp(e) {
   const x = p.x, y = p.y;
   const dx = x - p.x0, dy = y - p.y0, elapsed = performance.now() - p.t0;
   const mode = p.mode || (Math.hypot(dx, dy) < AXIS_PX ? 'tap' : 'look');
-  const flick = mode === 'look' && elapsed <= FLICK_MS && Math.abs(dy) >= FLICK_PX && Math.abs(dy) > Math.abs(dx);
-  if (flick) { if (dy > 0) setUserPaused(true); else requestGo(); }
-  else if (mode === 'look' && !lookBackStop) startLookReturn();
-  window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), flick, paused: userPaused };
+  if (mode === 'look' && !lookBackStop) startLookReturn();
+  window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), paused: userPaused };
 }
 canvasEl.addEventListener('pointerdown', onPtrDown);
 canvasEl.addEventListener('pointermove', onPtrMove);
@@ -1382,7 +1375,7 @@ window.__walk = {
     });
     return out;
   },
-  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', hintText: hint.textContent, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
   get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
