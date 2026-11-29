@@ -12,7 +12,9 @@ On-page controls (top right; tap or click, saved in localStorage):
 - `PIXEL 270` / `MEDIUM 360` / `SHARP 540` — cycles the low-res render height (nearest upscale, no reload)
 - `QUIT` — fades sound and the screen out, then returns to the start overlay (Esc on a keyboard)
 
-Tap or click the scene (or Space) to pause and resume. Pause eases to a halt; snow and music keep going. Seeded slowdowns still happen while you walk, but they do not override a user pause.
+On the scene (not the HUD), drag horizontally to look left or right (yaw, clamped to about ±75°, with a little pitch). Walking stays on the path; on release the view eases back to the path heading over about 2 seconds. A quick vertical swipe down stops (same 0.6 s ease; steps and head bob freeze; a `SWIPE UP TO WALK` hint appears). Swipe up to go. Gestures are classified by dominant axis, so a look-drag does not stop or start the walk. The start overlay still begins on a tap. A first-run hint, `DRAG TO LOOK · SWIPE DOWN TO STOP`, fades after about 4 seconds (once, in localStorage).
+
+On a keyboard: ArrowDown or S stop, ArrowUp or W go, Space toggles, ArrowLeft/Right or A/D look, Esc quits. Seeded slowdowns still happen while you walk, but they do not override a user pause.
 
 `?speed=` and `?res=` still override those prefs on load.
 

@@ -2,18 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>Snow Alley</title>
 <link rel="icon" href="data:,">
 <style>
-  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
-  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;position:fixed;inset:0;
+       touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;overscroll-behavior:none}
   #tap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;
        color:#d8f0ff;font:600 22px/1.6 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.25em;background:rgba(4,8,22,.5);text-shadow:0 0 12px #4af}
   #tap small{display:block;font-size:12px;letter-spacing:.15em;opacity:.7}
   #hint{position:fixed;left:0;right:0;bottom:18%;z-index:1;display:none;text-align:center;pointer-events:none;
         color:#d8f0ff;font:600 13px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.22em;text-shadow:0 0 10px #4af}
-  @media (max-width:480px){ #hint{font-size:11px;letter-spacing:.16em;bottom:16%} }
+  @media (max-width:480px){ #hint,#guide{font-size:11px;letter-spacing:.14em;bottom:16%} }
+  #guide{position:fixed;left:0;right:0;bottom:22%;z-index:1;display:none;text-align:center;pointer-events:none;
+        color:#d8f0ff;font:600 12px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.16em;text-shadow:0 0 10px #4af;opacity:0}
   #hud{position:fixed;top:8px;right:8px;z-index:2;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;
        gap:6px;max-width:min(100vw - 16px, 440px);pointer-events:none}
   #hud button,.speed{pointer-events:auto;padding:7px 9px;border:1px solid #6ac;border-radius:4px;background:rgba(4,8,22,.65);
@@ -43,7 +46,8 @@
   <button type="button" id="mute">SOUND ON</button>
   <button type="button" id="quit">QUIT</button>
 </div>
-<div id="hint">PAUSED - TAP TO WALK</div>
+<div id="hint">SWIPE UP TO WALK</div>
+<div id="guide">DRAG TO LOOK · SWIPE DOWN TO STOP</div>
 <script type="module">
 import * as THREE from 'three';
 
@@ -85,6 +89,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'h
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.autoClear = false;
 document.body.prepend(renderer.domElement);
+renderer.domElement.style.touchAction = 'none';
 const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 
 const rt = new THREE.WebGLRenderTarget(480, 270, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true });
@@ -908,9 +913,56 @@ hud.addEventListener('pointerdown', (e) => e.stopPropagation());
 hud.addEventListener('click', (e) => e.stopPropagation());
 let walking = false, session = false, userPaused = false, userPauseMul = 1, heldPace = 1, quitting = false, quitAge = 0;
 const PAUSE_SEC = .6, QUIT_SEC = 1;
+const LOOK_YAW_MAX = 75 * Math.PI / 180, LOOK_PITCH_MAX = 20 * Math.PI / 180, LOOK_RETURN = 2;
+const SWIPE_PX = 40, SWIPE_MS = 700, SWIPE_VEL = .08, AXIS_PX = 12;   // 80 px/s, generous "quick"
+let lookYaw = 0, lookPitch = 0, lookReturnAge = null, lookReturnYaw0 = 0, lookReturnPitch0 = 0;
+let ptr = null;
+const heldLook = { left: false, right: false };
 const tap = document.getElementById('tap');
 const hint = document.getElementById('hint');
+const guide = document.getElementById('guide');
+const GUIDE_KEY = 'snow-walk-look-hint', GUIDE_SEC = 4;
+let guideAge = null;
 function updateHint() { hint.style.display = (session && userPaused && !quitting) ? 'block' : 'none'; }
+function hideGuide() { guide.style.display = 'none'; guide.style.opacity = '0'; guideAge = null; }
+function maybeShowGuide() {
+  try { if (localStorage.getItem(GUIDE_KEY)) return; localStorage.setItem(GUIDE_KEY, '1'); } catch (e) {}
+  if (userPaused || quitting) return;
+  guide.style.display = 'block'; guide.style.opacity = '1'; guideAge = 0;
+}
+function tickGuide(dt) {
+  if (guideAge == null) return;
+  if (!session || userPaused || quitting) { hideGuide(); return; }
+  guideAge += dt;
+  const fade = .8;
+  if (guideAge >= GUIDE_SEC) hideGuide();
+  else if (guideAge > GUIDE_SEC - fade) guide.style.opacity = String(Math.max(0, 1 - (guideAge - (GUIDE_SEC - fade)) / fade));
+}
+function yawSens() { return LOOK_YAW_MAX / Math.max(120, Math.min(window.innerWidth, window.innerHeight) * .45); }
+function pitchSens() { return LOOK_PITCH_MAX / Math.max(80, window.innerHeight * .3); }
+function startLookReturn() {
+  if (heldLook.left || heldLook.right) return;
+  if (Math.abs(lookYaw) < 1e-4 && Math.abs(lookPitch) < 1e-4) { lookYaw = lookPitch = 0; lookReturnAge = null; return; }
+  lookReturnYaw0 = lookYaw; lookReturnPitch0 = lookPitch; lookReturnAge = 0;
+}
+function tickLook(dt) {
+  if (ptr && ptr.mode === 'look') return;
+  const key = (heldLook.left ? 1 : 0) - (heldLook.right ? 1 : 0);
+  if (key && session && !quitting) {
+    lookReturnAge = null;
+    lookYaw += (key * LOOK_YAW_MAX - lookYaw) * (1 - Math.exp(-dt / .28));
+    lookPitch += (0 - lookPitch) * (1 - Math.exp(-dt / .28));
+    return;
+  }
+  if (lookReturnAge == null) return;
+  lookReturnAge += dt;
+  const u = Math.min(1, lookReturnAge / LOOK_RETURN), k = 1 - smooth01(u);
+  lookYaw = lookReturnYaw0 * k; lookPitch = lookReturnPitch0 * k;
+  if (u >= 1) { lookYaw = lookPitch = 0; lookReturnAge = null; }
+}
+function resetLook() {
+  ptr = null; lookYaw = lookPitch = 0; lookReturnAge = null; heldLook.left = heldLook.right = false;
+}
 tap.addEventListener('pointerdown', (e) => { e.stopPropagation(); beginSession(); });
 
 // ---------- pacing: seeded slowdowns and stops (time-based, works with ?t= / ?speed=) ----------
@@ -985,6 +1037,7 @@ function placeCamera() {
   look.copy(ahead.p); look.y = 1.35; camera.up.copy(UP); camera.lookAt(look);
   if (bob) { camera.rotateZ(.012 * Math.sin(Math.PI * s)); camera.rotateX(.008 * Math.cos(2 * Math.PI * s)); }
   if (yaw) camera.rotateY(yaw);
+  if (!Q.has('lookdown')) { camera.rotateY(lookYaw); camera.rotateX(lookPitch); }
   if (Q.has('lookdown')) { camera.position.y = .9; look.copy(here.p).addScaledVector(here.t, 1.8).setY(0); camera.up.copy(UP); camera.lookAt(look); }
   const k = Math.floor(s + .5); if (k > lastK) { lastK = k; footstep(); }
   maybeRebase();
@@ -1006,7 +1059,7 @@ function resetWorld() {
 function resetWalk(toT = 0) {
   time = toT; dist = distAt(time); lastK = Math.floor(dist / STEP + .5); lastPacePhase = 'walk';
   userPaused = false; userPauseMul = 1; heldPace = paceAt(time); speed = speedTarget;
-  weatherAmt = 0; weatherTarget = 0;
+  weatherAmt = 0; weatherTarget = 0; resetLook(); hideGuide();
   resetWorld(); ensureWorld(dist); updateRibbon(dist); placeCamera(); camera.updateMatrixWorld();
 }
 function setUserPaused(on) {
@@ -1021,7 +1074,7 @@ function beginSession() {
   if (quitting) return;
   session = true; walking = true; quitting = false; quitAge = 0;
   userPaused = false; userPauseMul = 1; heldPace = paceAt(time);
-  fadeIn = 0; tap.style.display = 'none'; updateHint();
+  fadeIn = 0; tap.style.display = 'none'; updateHint(); maybeShowGuide();
   if (!ac_) startAudio();
   else { ac_.resume(); restartPlaylist(); }
   console.log('session start', 't', time.toFixed(2), 'dist', dist.toFixed(2));
@@ -1051,6 +1104,7 @@ function stepMotion(dt) {
     fadeIn += dt;
     dist += speed * heldPace * userPauseMul * dt;
   }
+  tickLook(dt); tickGuide(dt);
 }
 
 renderer.setAnimationLoop(() => {
@@ -1074,20 +1128,85 @@ renderer.setAnimationLoop(() => {
 });
 
 document.getElementById('quit').addEventListener('click', (e) => { e.stopPropagation(); beginQuit(); });
-window.addEventListener('pointerdown', (e) => {
+
+const canvasEl = renderer.domElement;
+function onPtrDown(e) {
   if (!session || quitting) return;
-  if (e.target && e.target.closest && e.target.closest('#hud')) return;
-  setUserPaused(!userPaused);
-});
+  if (e.button != null && e.button !== 0) return;
+  if (ptr) {
+    if (ptr.id === e.pointerId) return;
+    onPtrUp({ pointerId: ptr.id, clientX: ptr.x, clientY: ptr.y });
+  }
+  e.preventDefault();
+  try { canvasEl.setPointerCapture(e.pointerId); } catch (err) {}
+  ptr = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: performance.now(), yaw0: lookYaw, pitch0: lookPitch, mode: null };
+}
+function onPtrMove(e) {
+  if (!ptr || e.pointerId !== ptr.id) return;
+  e.preventDefault();
+  const dx = e.clientX - ptr.x0, dy = e.clientY - ptr.y0;
+  if (!ptr.mode) {
+    if (Math.hypot(dx, dy) < AXIS_PX) return;
+    ptr.mode = Math.abs(dx) >= Math.abs(dy) ? 'look' : 'swipe';
+  }
+  if (ptr.mode === 'look') {
+    lookReturnAge = null;
+    lookYaw = Math.max(-LOOK_YAW_MAX, Math.min(LOOK_YAW_MAX, ptr.yaw0 - dx * yawSens()));
+    lookPitch = Math.max(-LOOK_PITCH_MAX, Math.min(LOOK_PITCH_MAX, ptr.pitch0 + dy * pitchSens()));
+  }
+  ptr.x = e.clientX; ptr.y = e.clientY;
+}
+function onPtrUp(e) {
+  if (!ptr || (e && e.pointerId !== ptr.id)) return;
+  const p = ptr; ptr = null;
+  try { if (e && e.type !== 'lostpointercapture') canvasEl.releasePointerCapture(p.id); } catch (err) {}
+  if (e && e.preventDefault) e.preventDefault();
+  // prefer last tracked point; lostpointercapture coords can be stale
+  const x = p.x, y = p.y;
+  const dx = x - p.x0, dy = y - p.y0, elapsed = performance.now() - p.t0;
+  const mode = p.mode || (Math.hypot(dx, dy) < AXIS_PX ? 'tap' : (Math.abs(dx) >= Math.abs(dy) ? 'look' : 'swipe'));
+  const vel = Math.abs(dy) / Math.max(16, elapsed);
+  const quick = elapsed <= SWIPE_MS || vel >= SWIPE_VEL;
+  if (mode === 'swipe' && Math.abs(dy) >= SWIPE_PX && Math.abs(dy) > Math.abs(dx) && quick) {
+    setUserPaused(dy > 0);
+  }
+  if (mode === 'look') startLookReturn();
+  window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), vel: +vel.toFixed(3), quick, paused: userPaused };
+}
+canvasEl.addEventListener('pointerdown', onPtrDown);
+canvasEl.addEventListener('pointermove', onPtrMove);
+canvasEl.addEventListener('pointerup', onPtrUp);
+canvasEl.addEventListener('pointercancel', onPtrUp);
+canvasEl.addEventListener('lostpointercapture', (e) => { if (ptr && e.pointerId === ptr.id) onPtrUp(e); });
+window.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+['gesturestart', 'gesturechange', 'gestureend'].forEach((n) => window.addEventListener(n, (e) => e.preventDefault(), { passive: false }));
+
 window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
-  if (e.code === 'Space') {
+  const c = e.code;
+  if (c === 'Space') {
     e.preventDefault();
+    if (e.repeat) return;
     if (!session) beginSession();
     else if (!quitting) setUserPaused(!userPaused);
-  } else if (e.code === 'Escape') {
+  } else if (c === 'Escape') {
+    if (e.repeat) return;
     if (session && !quitting) beginQuit();
+  } else if (c === 'ArrowDown' || c === 'KeyS') {
+    e.preventDefault();
+    if (!e.repeat && session && !quitting) setUserPaused(true);
+  } else if (c === 'ArrowUp' || c === 'KeyW') {
+    e.preventDefault();
+    if (!e.repeat && session && !quitting) setUserPaused(false);
+  } else if (c === 'ArrowLeft' || c === 'KeyA') {
+    e.preventDefault(); heldLook.left = true;
+  } else if (c === 'ArrowRight' || c === 'KeyD') {
+    e.preventDefault(); heldLook.right = true;
   }
+});
+window.addEventListener('keyup', (e) => {
+  const c = e.code;
+  if (c === 'ArrowLeft' || c === 'KeyA') { heldLook.left = false; if (!heldLook.right) startLookReturn(); }
+  else if (c === 'ArrowRight' || c === 'KeyD') { heldLook.right = false; if (!heldLook.left) startLookReturn(); }
 });
 
 window.__walk = {
@@ -1097,14 +1216,14 @@ window.__walk = {
     const mem = renderer.info.memory, info = renderer.info;
     const here = blocks.find((b) => dist >= b.dist0 && dist < b.dist1) || blocks[blocks.length - 1];
     const ev = eventAt(t);
-    return { t, dist, pace: +paceAt(t).toFixed(3), event: ev && ev.type, speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, blocks: blocks.length, kind: here && here.kind, dir: here && here.dir, geos: mem.geometries, textures: mem.textures, calls: info.render.calls, cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], types: blocks.map((b) => b.kind + (b.dir < 0 ? 'L' : b.dir > 0 ? 'R' : '')) };
+    return { t, dist, pace: +paceAt(t).toFixed(3), event: ev && ev.type, speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, blocks: blocks.length, kind: here && here.kind, dir: here && here.dir, geos: mem.geometries, textures: mem.textures, calls: info.render.calls, cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), types: blocks.map((b) => b.kind + (b.dir < 0 ? 'L' : b.dir > 0 ? 'R' : '')) };
   },
   advance(dt) {
     fadeIn = 1;
     if (!session) { session = true; walking = true; }
     stepMotion(dt);
     placeCamera(); camera.updateMatrixWorld(); renderFrame();
-    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, mul: +userPauseMul.toFixed(3) };
+    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, mul: +userPauseMul.toFixed(3), yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4) };
   },
   pause() { setUserPaused(true); return window.__walk.state; },
   resume() { setUserPaused(false); return window.__walk.state; },
@@ -1112,7 +1231,7 @@ window.__walk = {
   start() { beginSession(); return window.__walk.state; },
   setSpeed(v, persist = false) { setWalkSpeed(v, persist); },
   setRes(h, persist = false) { setInternalRes(h, persist); },
-  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', tap: getComputedStyle(tap).display !== 'none', rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', hintText: hint.textContent, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(lookYaw * 180 / Math.PI).toFixed(2), rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
   get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
