@@ -976,6 +976,17 @@ function startAudio() {
     .catch((e) => { stepBufs = []; console.warn('footstep samples failed, using synth', e); });
   startPlaylist();
 }
+// iOS Safari: pointerdown from a touch is not a user activation, so a context made there can stay
+// suspended; iOS also suspends/'interrupts' it on lock or tab switch. Resume (and kick a silent
+// buffer) on every real activation event. 'playback' session keeps Web Audio on with the silent switch (iOS 16.4+).
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+function unlockAudio() {
+  if (!ac_ || ac_.state === 'running' || !session || quitting) return;
+  ac_.resume().catch(() => {});
+  try { const s = ac_.createBufferSource(); s.buffer = ac_.createBuffer(1, 1, ac_.sampleRate); s.connect(ac_.destination); s.start(); } catch (e) {}
+}
+['touchend', 'pointerup', 'click', 'keydown'].forEach((n) => window.addEventListener(n, unlockAudio, { capture: true, passive: true }));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) unlockAudio(); });
 function trimLoop(buf, designedAt441) {
   const designed = Math.round(designedAt441 * (buf.sampleRate / 44100));
   const n = Math.min(designed, buf.length);
@@ -1984,7 +1995,8 @@ window.__walk = {
   get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, dir: walkDir, pose: roomId ? roomPose : null, pathStart: +pathStart.toFixed(2), pathEnd: +pathEnd.toFixed(2), pause: pauseBtn.textContent, camY: +camera.position.y.toFixed(3), fwd: (()=>{ const d = new THREE.Vector3(); camera.getWorldDirection(d); return [+d.x.toFixed(3), +d.y.toFixed(3), +d.z.toFixed(3)]; })(), room: roomId, offer: offerRamen && { dist: +offerRamen.dist.toFixed(2), gap: +offerRamen.gap.toFixed(2), side: offerRamen.side }, enter: enterBtn.style.display !== 'none', music: curSlot && curSlot.track.id, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && walkDir * (dist - pr.dist) >= -0.05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && walkDir * (dist - pr.dist) < -0.05 ? 1 : 0), 0), printDists: prints.filter((pr) => pr && pr.fade > 0).map((pr) => +pr.dist.toFixed(2)), blocksKept: blocks.length, behind: blocks.length ? +(walkDir * (dist - (walkDir > 0 ? blocks[0].dist0 : blocks[blocks.length - 1].dist1))).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
-  get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, scene: musicScene, gain: curSlot ? +curSlot.gain.gain.value.toFixed(3) : 0, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
+  get state() { return { ac: ac_ ? ac_.state : null, acTime: ac_ ? +ac_.currentTime.toFixed(3) : 0, index: musicIndex, track: curSlot && curSlot.track.id, scene: musicScene, gain: curSlot ? +curSlot.gain.gain.value.toFixed(3) : 0, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
+  suspend() { return ac_ ? ac_.suspend() : null; },
   forceXfSoon(sec = 1.2) { if (!curSlot) return false; xfAt = ac_.currentTime + sec; preloadAt = 0; preloadNext(); console.log('music force xf in', sec); return true; }
 };
 </script>
