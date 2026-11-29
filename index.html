@@ -11,6 +11,9 @@
   #tap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;
        color:#d8f0ff;font:600 22px/1.6 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.25em;background:rgba(4,8,22,.5);text-shadow:0 0 12px #4af}
   #tap small{display:block;font-size:12px;letter-spacing:.15em;opacity:.7}
+  #hint{position:fixed;left:0;right:0;bottom:18%;z-index:1;display:none;text-align:center;pointer-events:none;
+        color:#d8f0ff;font:600 13px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.22em;text-shadow:0 0 10px #4af}
+  @media (max-width:480px){ #hint{font-size:11px;letter-spacing:.16em;bottom:16%} }
   #hud{position:fixed;top:8px;right:8px;z-index:2;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;
        gap:6px;max-width:min(100vw - 16px, 440px);pointer-events:none}
   #hud button,.speed{pointer-events:auto;padding:7px 9px;border:1px solid #6ac;border-radius:4px;background:rgba(4,8,22,.65);
@@ -39,7 +42,9 @@
   <button type="button" id="dither">DITHER ON</button>
   <button type="button" id="music">MUSIC ON</button>
   <button type="button" id="mute">SOUND ON</button>
+  <button type="button" id="quit">QUIT</button>
 </div>
+<div id="hint">PAUSED - TAP TO WALK</div>
 <script type="module">
 import * as THREE from 'three';
 
@@ -823,6 +828,25 @@ function fadeMusic(on, sec) {
   musicGain.gain.cancelScheduledValues(t); musicGain.gain.setValueAtTime(musicGain.gain.value, t);
   musicGain.gain.linearRampToValueAtTime(on ? MUSIC_LEVEL : 0, t + sec);
 }
+function fadeMaster(on, sec) {
+  if (!master) return;
+  const t = ac_.currentTime;
+  master.gain.cancelScheduledValues(t); master.gain.setValueAtTime(master.gain.value, t);
+  master.gain.linearRampToValueAtTime(on && !muted ? .8 : 0, t + sec);
+}
+function stopPlaylist(sec = 1) {
+  if (!ac_) return;
+  fadeMusic(false, sec);
+  fadeMaster(false, sec);
+  const stopAt = ac_.currentTime + sec + .05;
+  if (curSlot) { try { curSlot.src.stop(stopAt); } catch (e) {} }
+}
+function restartPlaylist() {
+  musicIndex = 0; curSlot = null; nextSlot = null; xfAt = 0; preloadAt = 0; loadingNext = false; firstMusic = true;
+  weatherTarget = 0;
+  fadeMaster(true, 0.05);
+  startPlaylist();
+}
 function burst(t, type, freq, q, peak, decay, dur) {
   const src = ac_.createBufferSource(); src.buffer = noiseBuf; const f = ac_.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
   const g = ac_.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + .016); g.gain.exponentialRampToValueAtTime(.001, t + decay);
@@ -894,9 +918,12 @@ ditherBtn.addEventListener('click', (e) => { e.stopPropagation(); setDither(!dit
 const hud = document.getElementById('hud');
 hud.addEventListener('pointerdown', (e) => e.stopPropagation());
 hud.addEventListener('click', (e) => e.stopPropagation());
-let walking = false;
+let walking = false, session = false, userPaused = false, userPauseMul = 1, heldPace = 1, quitting = false, quitAge = 0;
+const PAUSE_SEC = .6, QUIT_SEC = 1;
 const tap = document.getElementById('tap');
-tap.addEventListener('pointerdown', () => { walking = true; tap.style.display = 'none'; startAudio(); });
+const hint = document.getElementById('hint');
+function updateHint() { hint.style.display = (session && userPaused && !quitting) ? 'block' : 'none'; }
+tap.addEventListener('pointerdown', (e) => { e.stopPropagation(); beginSession(); });
 
 // ---------- pacing: seeded slowdowns and stops (time-based, works with ?t= / ?speed=) ----------
 const paceRng = makeRng(SEED0 ^ 0x51a7e);
@@ -982,19 +1009,97 @@ function renderFrame() {
   renderer.setRenderTarget(null); renderer.clear(); renderer.render(postScene, postCam);
 }
 
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(flakeClock.getDelta(), .1);
+function resetWorld() {
+  while (blocks.length) disposeBlock(blocks.shift());
+  samples.length = 0; pathEnd = 0; nextId = 0; rebaseCount = 0;
+  spawnHeading = Math.PI; spawnOrigin = new THREE.Vector3(); spawnWidth = 8; straightRun = 0; pending = null;
+  occluders.length = 0; lampRefs.length = 0;
+}
+function resetWalk(toT = 0) {
+  time = toT; dist = distAt(time); lastK = Math.floor(dist / STEP + .5); lastPacePhase = 'walk';
+  userPaused = false; userPauseMul = 1; heldPace = paceAt(time); speed = speedTarget;
+  weatherAmt = 0; weatherTarget = 0;
+  resetWorld(); ensureWorld(dist); updateRibbon(dist); placeCamera(); camera.updateMatrixWorld();
+}
+function setUserPaused(on) {
+  if (!session || quitting) return;
+  on = !!on; if (on === userPaused) return;
+  if (on) heldPace = paceAt(time);
+  userPaused = on;
+  updateHint();
+  console.log(on ? 'paused' : 'resumed', 't', time.toFixed(2), 'dist', dist.toFixed(2), 'heldPace', heldPace.toFixed(2));
+}
+function beginSession() {
+  if (quitting) return;
+  session = true; walking = true; quitting = false; quitAge = 0;
+  userPaused = false; userPauseMul = 1; heldPace = paceAt(time);
+  fadeIn = 0; tap.style.display = 'none'; updateHint();
+  if (!ac_) startAudio();
+  else { ac_.resume(); restartPlaylist(); }
+  console.log('session start', 't', time.toFixed(2), 'dist', dist.toFixed(2));
+}
+function beginQuit() {
+  if (!session || quitting) return;
+  quitting = true; walking = false; userPaused = true; updateHint();
+  stopPlaylist(QUIT_SEC);
+  console.log('quit', 't', time.toFixed(2), 'dist', dist.toFixed(2));
+}
+function finishQuit() {
+  resetWalk(0);
+  session = false; walking = false; quitting = false; quitAge = 0;
+  fadeIn = FADE_IN; tap.style.display = 'flex'; updateHint();
+  post.material.uniforms.uFade.value = 1;
+  console.log('quit done, ready at start');
+}
+
+function stepMotion(dt) {
   if (Math.abs(speed - speedTarget) > 1e-4) speed += (speedTarget - speed) * (1 - Math.exp(-dt / .55));
   else speed = speedTarget;
-  if (walking) { time += dt; fadeIn += dt; dist += speed * paceAt(time) * dt; }
+  const want = (session && !userPaused && !quitting) ? 1 : 0;
+  if (want === 0 && userPauseMul > 0) userPauseMul = Math.max(0, userPauseMul - dt / PAUSE_SEC);
+  else if (want === 1 && userPauseMul < 1) userPauseMul = Math.min(1, userPauseMul + dt / PAUSE_SEC);
+  if (session && !quitting) {
+    if (!userPaused) { time += dt; heldPace = paceAt(time); }
+    fadeIn += dt;
+    dist += speed * heldPace * userPauseMul * dt;
+  }
+}
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(flakeClock.getDelta(), .1);
+  if (quitting) {
+    quitAge += dt;
+    const k = Math.min(1, quitAge / QUIT_SEC);
+    post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN)) * (1 - k);
+    if (quitAge >= QUIT_SEC) finishQuit();
+  } else {
+    stepMotion(dt);
+    post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN));
+  }
   placeCamera(); camera.updateMatrixWorld();
   weatherAmt += (weatherTarget - weatherAmt) * Math.min(1, dt * .35);
   scene.fog.density = FOG_BASE + (FOG_HEAVY - FOG_BASE) * weatherAmt;
   flakeMat.uniforms.uHeavy.value = weatherAmt;
   flakeMat.uniforms.uTime.value += dt; flakeMat.uniforms.uCam.value.copy(camera.position);
-  updateGhost(dt); tickMusic();
-  post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN));
+  updateGhost(dt); if (!quitting) tickMusic();
   renderFrame();
+});
+
+document.getElementById('quit').addEventListener('click', (e) => { e.stopPropagation(); beginQuit(); });
+window.addEventListener('pointerdown', (e) => {
+  if (!session || quitting) return;
+  if (e.target && e.target.closest && e.target.closest('#hud')) return;
+  setUserPaused(!userPaused);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!session) beginSession();
+    else if (!quitting) setUserPaused(!userPaused);
+  } else if (e.code === 'Escape') {
+    if (session && !quitting) beginQuit();
+  }
 });
 
 window.__walk = {
@@ -1007,17 +1112,20 @@ window.__walk = {
     return { t, dist, pace: +paceAt(t).toFixed(3), event: ev && ev.type, speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, blocks: blocks.length, kind: here && here.kind, dir: here && here.dir, geos: mem.geometries, textures: mem.textures, calls: info.render.calls, cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], types: blocks.map((b) => b.kind + (b.dir < 0 ? 'L' : b.dir > 0 ? 'R' : '')) };
   },
   advance(dt) {
-    time += dt; fadeIn = 1;
-    if (Math.abs(speed - speedTarget) > 1e-4) speed += (speedTarget - speed) * (1 - Math.exp(-dt / .55));
-    else speed = speedTarget;
-    dist += speed * paceAt(time) * dt;
+    fadeIn = 1;
+    if (!session) { session = true; walking = true; }
+    stepMotion(dt);
     placeCamera(); camera.updateMatrixWorld(); renderFrame();
-    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK };
+    return { t: time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, lastK, paused: userPaused, mul: +userPauseMul.toFixed(3) };
   },
+  pause() { setUserPaused(true); return window.__walk.state; },
+  resume() { setUserPaused(false); return window.__walk.state; },
+  quit() { beginQuit(); return { quitting, t: time, dist }; },
+  start() { beginSession(); return window.__walk.state; },
   setSpeed(v, persist = false) { setWalkSpeed(v, persist); },
   setRes(h, persist = false) { setInternalRes(h, persist); },
   setDither(on, persist = false) { setDither(on, persist); },
-  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, mul: +userPauseMul.toFixed(3), quitting, hint: getComputedStyle(hint).display !== 'none', tap: getComputedStyle(tap).display !== 'none', rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
   get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
