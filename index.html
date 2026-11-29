@@ -42,6 +42,7 @@
   <button type="button" id="res">SHARP 540</button>
   <button type="button" id="music">MUSIC ON</button>
   <button type="button" id="mute">SOUND ON</button>
+  <button type="button" id="enter" style="display:none">ENTER RAMEN</button>
   <button type="button" id="pause">PAUSE</button>
   <button type="button" id="quit">QUIT</button>
 </div>
@@ -184,6 +185,7 @@ const signs = {
   inn: { tex: signBoard(256, 128, '#1a0a08', '#ff8a40', '#ffb080', (g) => { g.fillStyle = '#ffe0c0'; g.font = `700 58px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('INN', 128, 68); }), w: 1.5, h: .75, col: 0xff8a40, power: 2.4, intense: 22, halo: 3 },
   tea: { tex: signBoard(64, 200, '#0c1a10', '#70ffb0', '#a0ffd0', (g) => { g.fillStyle = '#e8ffe8'; g.font = `700 36px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; [...'喫茶'].forEach((c, i) => g.fillText(c, 32, 55 + i * 90)); }), w: .45, h: 1.5, col: 0x50ff90, power: 1.8, intense: 8, halo: 2.4 },
   sake: { tex: signBoard(64, 200, '#140808', '#ff5060', '#ff8090', (g) => { g.fillStyle = '#ffd0d0'; g.font = `700 40px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; [...'食堂'].forEach((c, i) => g.fillText(c, 32, 55 + i * 90)); }), w: .45, h: 1.5, col: 0xff5060, power: 1.8, intense: 8, halo: 2.4 },
+  ramen: { tex: signBoard(256, 112, '#4a100c', '#ff6a38', '#ff8a50', (g) => { g.fillStyle = '#ffe4c8'; g.font = `700 58px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('RAMEN', 128, 60); }), w: 1.6, h: .7, col: 0xff6a38, power: 2.2, intense: 16, halo: 2.6 },
 };
 const SIGN_LIST = Object.values(signs);
 const signMat = (tex) => new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
@@ -215,6 +217,7 @@ const glowMat = (c, o) => { const k = c + ':' + o; if (!glowCache.has(k)) glowCa
 
 const geoBox = new THREE.BoxGeometry(1, 1, 1);
 const geoCyl = new THREE.CylinderGeometry(1, 1, 1, 6);
+const geoSphere = new THREE.SphereGeometry(1, 8, 6);
 const geoPlane = new THREE.PlaneGeometry(1, 1);
 const lumpGeo = new THREE.IcosahedronGeometry(1, 1);
 function meshBox(mat, w, h, d) { const m = new THREE.Mesh(geoBox, mat); m.scale.set(w, h, d); return m; }
@@ -321,6 +324,36 @@ function addSign(g, def, pos, rotY, lamps, lights) {
   addLamp(g, pos.clone(), def.col, def.intense, def.halo, .85, def.power, lamps, lights);
 }
 
+const ramenNorenTex = ct(mk(256, 256, (g, w, h) => {
+  g.fillStyle = '#1a0c08'; g.fillRect(0, 0, w, h);
+  const cols = ['#7a1824', '#6b1420', '#811c28', '#6b1420'];
+  const pw = w / 4;
+  for (let i = 0; i < 4; i++) {
+    g.fillStyle = cols[i]; g.fillRect(i * pw + 3, 16, pw - 6, h - 20);
+    g.fillStyle = '#f3e2c4'; g.font = `700 40px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('ラーメン'[i], i * pw + pw / 2, h * .42);
+  }
+  g.fillStyle = '#2a1a10'; g.fillRect(0, 0, w, 16);
+}));
+const ramenNorenMat = new THREE.MeshLambertMaterial({ map: ramenNorenTex, side: THREE.DoubleSide });
+const paperLanternMat = new THREE.MeshLambertMaterial({ color: 0xffd090, emissive: 0xff8a40, emissiveIntensity: .7 });
+function addPaperLantern(g, pos, lamps, lights, lit = true) {
+  const m = new THREE.Mesh(geoSphere, paperLanternMat); m.scale.set(.15, .2, .15); m.position.copy(pos); g.add(m);
+  const cap = meshCyl(darkMat, .05, .06); cap.position.copy(pos).setY(pos.y + .2); g.add(cap);
+  const rod = meshCyl(darkMat, .015, .35); rod.position.copy(pos).setY(pos.y + .4); g.add(rod);
+  if (lit) addLamp(g, pos.clone(), 0xffb060, 12, 1.6, .65, 1.1, lamps, lights);
+}
+function addRamenShop(b, wall, side, s) {
+  const { g, lamps, lights, doors } = b;
+  const p = wall.at(s, .02, 1.1);
+  const door = meshBox(darkMat, 1.25, 2.2, .12); door.position.copy(p); door.rotation.y = wall.rotY; g.add(door);
+  const norenPos = wall.at(s, .28, 1.55);
+  const noren = new THREE.Mesh(geoPlane, ramenNorenMat); noren.scale.set(1.2, 1.25, 1); noren.position.copy(norenPos); noren.rotation.y = wall.rotY; g.add(noren);
+  addPaperLantern(g, wall.at(s + .8, .32, 2.2), lamps, lights);
+  addSign(g, signs.ramen, wall.at(s, .5, 3.25), wall.rotY, lamps, lights);
+  doors.push({ kind: 'ramen', local: p.clone(), side, along: p.z, noren });
+}
+
 function addBackBuildings(g, x, L, rotY, uniqueGeos) {
   const pg = new THREE.PlaneGeometry(L, 14); const uv = pg.attributes.uv; for (let i = 0; i < uv.count; i++) { uv.setX(i, uv.getX(i) * L / 3); uv.setY(i, uv.getY(i) * 2.3); }
   uniqueGeos.push(pg);
@@ -383,12 +416,9 @@ function buildStraight(b, kind) {
       addWire(g, new THREE.Vector3(W / 2 - .5, 7.8, z), new THREE.Vector3(-W / 2, 6.2, z), .7, uniqueGeos);
       addWire(g, new THREE.Vector3(W / 2 - .5, 7.8, z), new THREE.Vector3(W / 2 - .5, 7.9, L), 1.2, uniqueGeos);
     }
-    // later: enterable door hook
-    if (left && rng() < .4) {
-      const s = (rng() - .5) * (L * .4), p = left.at(s, .08, 1.1);
-      const door = meshBox(darkMat, .9, 2.1, .08); door.position.copy(p); door.rotation.y = left.rotY; g.add(door);
-      doors.push({ kind: 'shop', local: p.clone(), side: 'L' });
-    }
+    if (b.id === 0 && right) addRamenShop(b, right, 'R', -1);
+    else if (left && rng() < .42) addRamenShop(b, left, 'L', (rng() - .5) * (L * .4));
+    else if (right && rng() < .22) addRamenShop(b, right, 'R', (rng() - .5) * (L * .4));
   }
 }
 
@@ -782,6 +812,7 @@ const PLAYLIST = [
   { id: '04', title: 'Heavy Snow', m4a: 'audio/music/04-heavy-snow-loop.m4a', ogg: 'audio/music/04-heavy-snow-loop.ogg', samples: 6510831, weather: 1 },
   { id: '05', title: 'Dawn', m4a: 'audio/music/05-dawn-loop.m4a', ogg: 'audio/music/05-dawn-loop.ogg', samples: 3674779, weather: 0 },
 ];
+const RAMEN_TRACK = { id: '03', title: 'Ramen Counter', m4a: 'audio/music/03-ramen-counter-loop.m4a', ogg: 'audio/music/03-ramen-counter-loop.ogg', samples: 4906875 };
 const MUSIC_LEVEL = 0.5;
 const pref = (k, on) => { try { const v = localStorage.getItem(k); if (v === 'off') return false; if (v === 'on') return true; } catch (e) {} return on; };
 const savePref = (k, on) => { try { localStorage.setItem(k, on ? 'on' : 'off'); } catch (e) {} };
@@ -789,6 +820,7 @@ let ac_, master, musicGain, noiseBuf, stepBufs = [];
 let muted = !pref('snow-walk-sound', true), musicOff = !pref('snow-walk-music', true);
 let preferredExt = 'm4a', weatherAmt = 0, weatherTarget = 0;
 let musicIndex = 0, curSlot = null, nextSlot = null, xfAt = 0, preloadAt = 0, loadingNext = false, firstMusic = true;
+let musicScene = 'street', musicGen = 0, streetHold = null, trackBuf = new Map();
 
 function startAudio() {
   if (ac_) { ac_.resume(); return; }
@@ -852,6 +884,7 @@ async function startPlaylist() {
   try {
     const track = PLAYLIST[musicIndex];
     const buf = await decodeTrack(track);
+    if (musicScene !== 'street') { trackBuf.set(track.id, buf); return; }
     curSlot = playSlot(track, buf, ac_.currentTime, firstMusic ? 2 : MUSIC_XF);
     firstMusic = false;
     if (!musicOff) { const t = ac_.currentTime; musicGain.gain.cancelScheduledValues(t); musicGain.gain.setValueAtTime(0, t); musicGain.gain.linearRampToValueAtTime(MUSIC_LEVEL, t + 2); }
@@ -881,10 +914,51 @@ function beginXf() {
   scheduleFrom(curSlot);
 }
 function tickMusic() {
-  if (!ac_ || !curSlot) return;
+  if (!ac_ || !curSlot || musicScene !== 'street') return;
   const now = ac_.currentTime;
   if (!nextSlot && !loadingNext && now >= preloadAt) preloadNext();
   if (nextSlot && now >= xfAt - 0.05) beginXf();
+}
+function fadeSlotOut(slot, sec) {
+  if (!slot || !ac_) return;
+  const t = ac_.currentTime;
+  slot.gain.gain.cancelScheduledValues(t); slot.gain.gain.setValueAtTime(slot.gain.gain.value, t);
+  slot.gain.gain.linearRampToValueAtTime(0, t + sec);
+  try { slot.src.stop(t + sec + .05); } catch (e) {}
+}
+async function beginRoomMusic() {
+  if (!ac_) return;
+  const g = ++musicGen; musicScene = 'ramen';
+  try {
+    let buf = trackBuf.get(RAMEN_TRACK.id);
+    if (!buf) { buf = await decodeTrack(RAMEN_TRACK); if (g !== musicGen) return; trackBuf.set(RAMEN_TRACK.id, buf); }
+    if (g !== musicGen) return;
+    if (curSlot && curSlot.track !== RAMEN_TRACK) streetHold = { track: curSlot.track, buf: curSlot.buf, index: musicIndex };
+    fadeSlotOut(curSlot, 2);
+    curSlot = playSlot(RAMEN_TRACK, buf, ac_.currentTime, 2);
+    xfAt = 1e12; nextSlot = null;
+    console.log('music room', '03');
+  } catch (e) { console.warn('ramen music failed', e); }
+}
+async function beginStreetMusic() {
+  if (!ac_) return;
+  const g = ++musicGen; musicScene = 'street';
+  try {
+    let hold = streetHold;
+    if (!hold) {
+      const track = PLAYLIST[musicIndex];
+      let buf = trackBuf.get(track.id);
+      if (!buf) buf = await decodeTrack(track);
+      if (g !== musicGen) return;
+      trackBuf.set(track.id, buf); hold = { track, buf, index: musicIndex };
+    }
+    if (g !== musicGen) return;
+    fadeSlotOut(curSlot, 2);
+    curSlot = playSlot(hold.track, hold.buf, ac_.currentTime, 2);
+    musicIndex = hold.index; streetHold = null;
+    firstMusic = false; scheduleFrom(curSlot);
+    console.log('music street', curSlot.track.id);
+  } catch (e) { console.warn('street music failed', e); startPlaylist(); }
 }
 function fadeMusic(on, sec) {
   if (!musicGain) return;
@@ -1024,7 +1098,7 @@ function tickLook(dt) {
     lookPitch = Math.max(-LOOK_PITCH_MAX, Math.min(LOOK_PITCH_MAX, lookPitch + pitchK * LOOK_KEY_RATE * dt));
     return;
   }
-  if (lookReturnAge == null) return;
+  if (roomId || lookReturnAge == null) return;
   lookReturnAge += dt;
   const u = Math.min(1, lookReturnAge / LOOK_RETURN), k = 1 - smooth01(u);
   lookYaw = lookReturnYaw0 * k; lookPitch = lookReturnPitch0 * k;
@@ -1134,7 +1208,9 @@ function placeCamera() {
 }
 
 function renderFrame() {
-  renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, camera); renderer.render(ghostScene, ghostCam);
+  renderer.setRenderTarget(rt); renderer.clear();
+  if (roomId && room.scene) renderer.render(room.scene, camera);
+  else { renderer.render(scene, camera); renderer.render(ghostScene, ghostCam); }
   renderer.setRenderTarget(null); renderer.clear(); renderer.render(postScene, postCam);
 }
 
@@ -1148,6 +1224,9 @@ function resetWalk(toT = 0) {
   time = toT; dist = distAt(time); lastK = Math.floor(dist / STEP + .5); lastPacePhase = 'walk';
   userPaused = false; userPauseMul = 1; heldPace = paceAt(time); speed = speedTarget;
   weatherAmt = 0; weatherTarget = 0; resetLook(); hideGuide();
+  roomId = null; roomTrans = null; offerRamen = null; musicScene = 'street'; musicGen++;
+  if (enterBtn) enterBtn.style.display = 'none';
+  if (speedEl) speedEl.style.display = '';
   resetWorld(); ensureWorld(dist); seedPrints(dist); updateRibbon(dist); updatePrints(dist); placeCamera(); camera.updateMatrixWorld();
 }
 function setUserPaused(on) {
@@ -1165,10 +1244,14 @@ function beginSession() {
   fadeIn = 0; tap.style.display = 'none'; updatePauseBtn(); maybeShowGuide();
   if (!ac_) startAudio();
   else { ac_.resume(); restartPlaylist(); }
+  if (Q.get('room') === 'ramen') { doEnter('ramen'); beginRoomMusic(); }
+  else updateOffer();
   console.log('session start', 't', time.toFixed(2), 'dist', dist.toFixed(2));
 }
 function beginQuit() {
   if (!session || quitting) return;
+  if (roomId) { roomId = null; roomTrans = null; }
+  offerRamen = null; updateRoomHud();
   quitting = true; walking = false; userPaused = true; updatePauseBtn();
   stopPlaylist(QUIT_SEC);
   console.log('quit', 't', time.toFixed(2), 'dist', dist.toFixed(2));
@@ -1197,6 +1280,279 @@ function stepMotion(dt) {
   tickGuide(dt);
 }
 
+// ---------- ramen room ----------
+const ENTER_RANGE = 4, ROOM_FADE = 1.2;
+const RAMEN_SEATS = [
+  { id: 'seat-0', x: -1.7, y: .5, z: .72, yaw: Math.PI },
+  { id: 'seat-1', x: -1.02, y: .5, z: .72, yaw: Math.PI },
+  { id: 'player', x: 0, y: 1.16, z: 1.08, yaw: Math.PI },
+  { id: 'seat-3', x: .34, y: .5, z: .72, yaw: Math.PI },
+  { id: 'seat-4', x: 1.02, y: .5, z: .72, yaw: Math.PI },
+  { id: 'seat-5', x: 1.7, y: .5, z: .72, yaw: Math.PI },
+  { id: 'cook', x: .15, y: 0, z: -1.05, yaw: 0 },
+];
+const enterBtn = document.getElementById('enter');
+const speedEl = document.getElementById('speed');
+let roomId = null, roomTrans = null, offerRamen = null;
+const room = { id: 'ramen', scene: null, seat: RAMEN_SEATS.find((s) => s.id === 'player'), anchors: RAMEN_SEATS, enter: () => beginEnter('ramen'), exit: () => beginExit() };
+function menuTex(title, lines) {
+  return ct(mk(256, 320, (g, w, h) => {
+    g.fillStyle = '#e8d4a8'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#3a2414'; g.lineWidth = 6; g.strokeRect(6, 6, w - 12, h - 12);
+    g.fillStyle = '#4a2010'; g.font = `700 28px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(title, w / 2, 36);
+    g.fillStyle = '#2a1a10'; g.font = `700 22px ${JP}`;
+    lines.forEach((ln, i) => { g.textAlign = 'left'; g.fillText(ln[0], 24, 86 + i * 42); g.textAlign = 'right'; g.fillText(ln[1], w - 24, 86 + i * 42); });
+  }));
+}
+function buildRamenRoom() {
+  if (room.scene) return room;
+  const scn = new THREE.Scene();
+  scn.background = new THREE.Color(0x1a100c);
+  scn.fog = new THREE.FogExp2(0x1a100c, 0.025);
+  scn.add(new THREE.HemisphereLight(0xffe0b8, 0x3a2014, 1.25));
+  const mats = {
+    wall: new THREE.MeshLambertMaterial({ color: 0x4a3224 }),
+    plaster: new THREE.MeshLambertMaterial({ color: 0x5a4030 }),
+    wood: new THREE.MeshLambertMaterial({ color: 0x7a4e2c }),
+    dark: new THREE.MeshLambertMaterial({ color: 0x2c1c14 }),
+    seat: new THREE.MeshLambertMaterial({ color: 0x5a3820 }),
+    cream: new THREE.MeshLambertMaterial({ color: 0xf0e0c4 }),
+    broth: new THREE.MeshLambertMaterial({ color: 0x8a4a18, emissive: 0x5a2808, emissiveIntensity: .55 }),
+    iron: new THREE.MeshLambertMaterial({ color: 0x323236 }),
+    night: new THREE.MeshBasicMaterial({ color: 0x1a2848 }),
+    npc: new THREE.MeshLambertMaterial({ color: 0x221814, emissive: 0x2a1810, emissiveIntensity: .15 }),
+    apron: new THREE.MeshLambertMaterial({ color: 0xe8dcc8 }),
+    paper: paperLanternMat,
+  };
+  const add = (m) => { scn.add(m); return m; };
+  const box = (mat, w, h, d, x, y, z, ry = 0) => { const m = meshBox(mat, w, h, d); m.position.set(x, y, z); m.rotation.y = ry; return add(m); };
+  const cyl = (mat, r, h, x, y, z) => { const m = meshCyl(mat, r, h); m.position.set(x, y, z); return add(m); };
+  const ball = (mat, sx, sy, sz, x, y, z) => { const m = new THREE.Mesh(geoSphere, mat); m.scale.set(sx, sy, sz); m.position.set(x, y, z); return add(m); };
+  // shell
+  box(mats.wood, 6.4, .08, 4.4, 0, 0, .2);                     // floor
+  box(mats.plaster, 6.4, .1, 4.4, 0, 2.52, .2);                // ceiling
+  box(mats.wall, .12, 2.5, 4.4, -3.15, 1.25, .2);
+  box(mats.wall, .12, 2.5, 4.4, 3.15, 1.25, .2);
+  box(mats.plaster, 6.4, 2.5, .12, 0, 1.25, -1.95);            // back (cook)
+  box(mats.wood, 2.4, 1.9, .04, 0, 1.55, -1.88);                // backsplash
+  const stripMat = new THREE.MeshLambertMaterial({ color: 0xffe2b0, emissive: 0xffb060, emissiveIntensity: 1.1 });
+  box(stripMat, 3.8, .08, .08, 0, 2.36, -1.82);
+  box(mats.plaster, 4.6, .32, .55, 0, 2.4, -1.65);            // soffit, closes the dark gap under the ceiling
+  box(mats.wall, 6.4, 2.5, .12, 0, 1.25, 2.35);                // entrance wall
+  box(mats.dark, 6.2, .12, .18, 0, 2.35, -.4);                  // beam
+  box(mats.dark, 6.2, .12, .18, 0, 2.35, 1.1);
+  // door / noren on the entrance wall (behind the seats)
+  box(mats.dark, 1.2, 2.1, .06, 0, 1.05, 2.26);
+  const noren = new THREE.Mesh(geoPlane, ramenNorenMat); noren.scale.set(1.15, 1.15, 1); noren.position.set(0, 1.5, 2.18); add(noren);
+  // window on the back wall, right of the cook, snow outside
+  box(mats.dark, 1.2, 1.15, .08, 2.35, 1.58, -1.88);
+  box(mats.night, 1.04, 1.0, .02, 2.35, 1.58, -1.9);
+  box(mats.dark, .07, 1.15, .08, 1.82, 1.58, -1.88);
+  box(mats.dark, .07, 1.15, .08, 2.88, 1.58, -1.88);
+  box(mats.dark, 1.2, .07, .08, 2.35, 2.1, -1.88);
+  box(mats.dark, 1.2, .07, .08, 2.35, 1.06, -1.88);
+  box(mats.dark, .04, 1.15, .05, 2.35, 1.58, -1.88);
+  const WIN_N = 48, winPos = new Float32Array(WIN_N * 3), winSize = new Float32Array(WIN_N);
+  for (let i = 0; i < WIN_N; i++) { winPos[i * 3] = 1.9 + Math.random() * .9; winPos[i * 3 + 1] = 1.1 + Math.random() * 1.0; winPos[i * 3 + 2] = -1.895 - Math.random() * .04; winSize[i] = .6 + Math.random() * .9; }
+  const winGeo = new THREE.BufferGeometry(); winGeo.setAttribute('position', new THREE.BufferAttribute(winPos, 3)); winGeo.setAttribute('aSize', new THREE.BufferAttribute(winSize, 1));
+  const winMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `uniform float uTime; attribute float aSize; varying float vA;
+      void main(){ vec3 p = position; p.y = 1.1 + mod(position.y - 1.1 - uTime * (.28 + aSize * .2), 1.0);
+        vec4 mv = viewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * mv; gl_PointSize = 4.2 * aSize; vA = .9; }`,
+    fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(.9, .94, 1., vA); }`,
+  });
+  const winFlakes = new THREE.Points(winGeo, winMat); winFlakes.frustumCulled = false; add(winFlakes);
+  // counter
+  box(mats.wood, 5.2, .08, .72, 0, 1.04, -.25);
+  box(mats.dark, 5.2, 1.0, .64, 0, .5, -.25);
+  box(mats.dark, 5.2, .5, .4, 0, .78, -.95);
+  box(mats.iron, .9, .05, .4, -.7, 1.1, -.62);
+  box(mats.iron, .9, .05, .4, .85, 1.1, -.62);
+  cyl(mats.iron, .11, .16, -.7, 1.22, -.55);
+  cyl(mats.iron, .12, .18, -.45, 1.23, -.58);
+  cyl(mats.iron, .11, .16, .7, 1.22, -.55);
+  cyl(mats.iron, .1, .14, .95, 1.21, -.58);
+  cyl(mats.iron, .08, .03, -.7, 1.31, -.55);
+  cyl(mats.iron, .09, .03, .7, 1.31, -.55);
+  // stools + bowls
+  RAMEN_SEATS.forEach((s) => {
+    if (!String(s.id).startsWith('seat') && s.id !== 'player') return;
+    const x = s.id === 'player' ? 0 : s.x;
+    cyl(mats.dark, .05, .55, x, .28, .72);
+    cyl(mats.seat, .16, .06, x, .56, .72);
+    // bowl on the counter in front of each seat
+    cyl(mats.cream, .09, .06, x, 1.11, -.15);
+    cyl(mats.broth, .075, .02, x, 1.135, -.15);
+    if (s.id === 'player') {
+      const ch1 = meshBox(mats.dark, .01, .01, .22); ch1.position.set(x + .08, 1.16, -.12); ch1.rotation.set(.1, .3, .15); add(ch1);
+      const ch2 = meshBox(mats.dark, .01, .01, .22); ch2.position.set(x + .11, 1.16, -.12); ch2.rotation.set(.1, .38, .12); add(ch2);
+    }
+  });
+  // bottles / cups on the shelf
+  for (const x of [-2.1, -1.85, 1.7, 1.95, 2.2]) cyl(mats.cream, .04, .16, x, 1.2, -.85);
+  // menu boards on the back wall
+  const menus = [
+    menuTex('NIGHT MENU', [['SHOYU', '7'], ['MISO', '7'], ['SHIO', '7'], ['WINTER', '8'], ['TEA', '2']]),
+    menuTex('TODAY', [['EGG', '2'], ['PORK', '3'], ['SEAWEED', '1'], ['RICE', '2'], ['TEA', '2']]),
+  ];
+  const menuX = [-1.75, .85];
+  menus.forEach((tex, i) => {
+    const m = new THREE.Mesh(geoPlane, new THREE.MeshLambertMaterial({ map: tex }));
+    m.scale.set(.66, .82, 1); m.position.set(menuX[i], 1.68, -1.86); add(m);
+  });
+  // hanging lanterns (2 point lights) plus a dim ceiling fill
+  const lanPos = [[-1.05, 1.74, .05], [1.05, 1.74, .05]];
+  lanPos.forEach(([x, y, z]) => {
+    ball(mats.paper, .16, .22, .16, x, y, z);
+    cyl(mats.dark, .045, .05, x, y + .21, z);
+    cyl(mats.dark, .012, .22, x, y + .34, z);
+    const L = new THREE.PointLight(0xffc070, 2.6, 9, 2); L.position.set(x, y, z); add(L);
+    const s = new THREE.Sprite(glowMat(0xffb060, .7)); s.scale.setScalar(1.7); s.position.set(x, y, z); add(s);
+  });
+  const fill = new THREE.PointLight(0xffd0a0, 1.15, 11, 2); fill.position.set(0, 2.15, .2); add(fill);
+  ball(mats.paper, .1, .14, .1, 0, 2.08, 1.55);
+  cyl(mats.dark, .01, .2, 0, 2.28, 1.55);
+  // steam over the pots
+  const STEAM_N = 36, steamPos = new Float32Array(STEAM_N * 3), steamA = new Float32Array(STEAM_N);
+  const steamSrc = [[-.7, 1.34, -.55], [-.45, 1.36, -.58], [.7, 1.34, -.55], [.95, 1.32, -.58]];
+  for (let i = 0; i < STEAM_N; i++) {
+    const src = steamSrc[i % steamSrc.length];
+    steamPos[i * 3] = src[0] + (Math.random() - .5) * .12;
+    steamPos[i * 3 + 1] = src[1] + Math.random() * .5;
+    steamPos[i * 3 + 2] = src[2] + (Math.random() - .5) * .1;
+    steamA[i] = Math.random();
+  }
+  const steamGeo = new THREE.BufferGeometry(); steamGeo.setAttribute('position', new THREE.BufferAttribute(steamPos, 3));
+  const steamMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `uniform float uTime; varying float vA;
+      void main(){ float a = fract(position.y + uTime * .12 + position.x);
+        vec3 p = position; p.y = 1.32 + fract(position.y - 1.32 + uTime * (.16 + a * .08)) * .45;
+        p.x += sin(uTime * 1.4 + position.z * 20.) * .04;
+        vec4 mv = viewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * mv; gl_PointSize = 10. * (1. - fract(position.y + uTime * .12)); vA = .5 * (1. - fract(position.y + uTime * .1)); }`,
+    fragmentShader: `varying float vA; void main(){ vec2 c = gl_PointCoord - .5; if (dot(c,c) > .25) discard; gl_FragColor = vec4(.95, .92, .88, vA); }`,
+  });
+  const steam = new THREE.Points(steamGeo, steamMat); steam.frustumCulled = false; add(steam);
+  // silhouettes
+  function silhouette(x, y, z, yaw, seated) {
+    const root = new THREE.Group(); root.position.set(x, y, z); root.rotation.y = yaw; scn.add(root);
+    const torsoH = seated ? .42 : .72, torsoY = seated ? .72 : 1.08;
+    const torso = meshBox(mats.npc, .3, torsoH, .2); torso.position.set(0, torsoY, 0); root.add(torso);
+    if (!seated) {
+      const apron = meshBox(mats.apron, .26, .4, .04); apron.position.set(0, 1.0, .12); root.add(apron);
+      const cap = meshCyl(mats.npc, .1, .06); cap.position.set(0, 1.68, 0); root.add(cap);
+    }
+    const head = new THREE.Mesh(geoSphere, mats.npc); head.scale.set(.11, .13, .12); head.position.set(0, seated ? 1.08 : 1.55, 0); root.add(head);
+    const armL = meshBox(mats.npc, .08, seated ? .28 : .42, .08); armL.position.set(-.2, torsoY, 0); root.add(armL);
+    const armR = meshBox(mats.npc, .08, seated ? .28 : .42, .08); armR.position.set(.2, torsoY, 0); root.add(armR);
+    if (!seated) {
+      const legL = meshBox(mats.npc, .09, .7, .1); legL.position.set(-.08, .35, 0); root.add(legL);
+      const legR = meshBox(mats.npc, .09, .7, .1); legR.position.set(.08, .35, 0); root.add(legR);
+    }
+    return root;
+  }
+  const cook = silhouette(.15, 0, -1.08, 0, false);
+  const guest = silhouette(1.7, 0, .72, Math.PI, true);
+  room.scene = scn; room.mats = mats; room.steamMat = steamMat; room.winMat = winMat; room.cook = cook; room.noren = noren;
+  room.seat = RAMEN_SEATS.find((s) => s.id === 'player'); room.anchors = RAMEN_SEATS;
+  return room;
+}
+function nearestRamen(at) {
+  let best = null;
+  for (const b of blocks) {
+    for (const d of b.doors) {
+      if (d.kind !== 'ramen') continue;
+      const dist = b.dist0 + d.along, gap = Math.abs(dist - at);
+      if (!best || gap < best.gap) best = { kind: 'ramen', dist, gap, side: d.side, block: b.id };
+    }
+  }
+  return best;
+}
+function updateOffer() {
+  const near = (session && !roomId && !roomTrans && !quitting) ? nearestRamen(dist) : null;
+  offerRamen = (near && near.gap <= ENTER_RANGE) ? near : null;
+  enterBtn.style.display = offerRamen ? '' : 'none';
+  const t = flakeClock.elapsedTime;
+  for (const b of blocks) for (const d of b.doors) if (d.noren) d.noren.rotation.z = .03 * Math.sin(t * 1.4 + d.along);
+  if (offerRamen && ac_ && !trackBuf.has(RAMEN_TRACK.id)) decodeTrack(RAMEN_TRACK).then((buf) => trackBuf.set(RAMEN_TRACK.id, buf)).catch(() => {});
+}
+function updateRoomHud() {
+  const inside = !!roomId;
+  speedEl.style.display = inside ? 'none' : '';
+  enterBtn.style.display = (!inside && offerRamen && !quitting) ? '' : 'none';
+  if (inside) pauseBtn.textContent = 'EXIT';
+  else updatePauseBtn();
+}
+function roomFadeValue() {
+  if (!roomTrans) return 1;
+  const k = Math.min(1, roomTrans.age / roomTrans.dur);
+  return k < .5 ? 1 - k * 2 : (k - .5) * 2;
+}
+function placeRoomCamera() {
+  const seat = room.seat;
+  camera.position.set(seat.x, seat.y, seat.z);
+  camera.up.copy(UP);
+  look.set(seat.x + Math.sin(seat.yaw) * 2, seat.y - .08, seat.z + Math.cos(seat.yaw) * 2);
+  camera.lookAt(look);
+  camera.rotateY(wrapAngle(lookYaw));
+  camera.rotateX(lookPitch);
+}
+function tickRoom(dt) {
+  if (!room.scene) return;
+  const t = flakeClock.elapsedTime;
+  room.steamMat.uniforms.uTime.value = t;
+  room.winMat.uniforms.uTime.value = t;
+  if (room.cook) room.cook.position.y = 0.02 * Math.sin(t * 2.1);
+  if (room.noren) room.noren.rotation.z = 0.02 * Math.sin(t * 1.3);
+}
+function doEnter(id) {
+  buildRamenRoom();
+  roomId = id || 'ramen';
+  lookYaw = 0; lookPitch = 12 * Math.PI / 180; lookReturnAge = null; lookBackStop = false; ptr = null;
+  updateRoomHud();
+  placeRoomCamera();
+  camera.updateMatrixWorld();
+  console.log('enter', roomId, 'at', dist.toFixed(2));
+}
+function doExit() {
+  const d = dist;
+  roomId = null;
+  lookYaw = lookPitch = 0; lookReturnAge = null; lookBackStop = false; ptr = null;
+  setUserPaused(true);
+  userPauseMul = 0;
+  updateRoomHud();
+  placeCamera();
+  camera.updateMatrixWorld();
+  console.log('exit ramen', 'dist', d.toFixed(2), 'paused');
+}
+function beginEnter(id = 'ramen') {
+  if (roomId || roomTrans || !session || quitting) return false;
+  roomTrans = { to: id, age: 0, dur: ROOM_FADE, switched: false };
+  beginRoomMusic();
+  return true;
+}
+function beginExit() {
+  if (!roomId || quitting) return false;
+  if (roomTrans && roomTrans.to === 'street') return false;
+  roomTrans = { to: 'street', age: 0, dur: ROOM_FADE, switched: false };
+  beginStreetMusic();
+  return true;
+}
+function tickRoomTrans(dt) {
+  if (!roomTrans) return;
+  roomTrans.age += dt;
+  if (!roomTrans.switched && roomTrans.age >= roomTrans.dur / 2) {
+    roomTrans.switched = true;
+    if (roomTrans.to === 'street') doExit(); else doEnter(roomTrans.to);
+  }
+  if (roomTrans.age >= roomTrans.dur) roomTrans = null;
+  updateOffer();
+}
+
 renderer.setAnimationLoop(() => {
   const dt = Math.min(flakeClock.getDelta(), .1);
   if (quitting) {
@@ -1205,15 +1561,22 @@ renderer.setAnimationLoop(() => {
     post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN)) * (1 - k);
     if (quitAge >= QUIT_SEC) finishQuit();
   } else {
-    stepMotion(dt);
-    post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN));
+    tickRoomTrans(dt);
+    if (roomId || (roomTrans && roomTrans.to !== 'street')) {
+      tickLook(dt); if (roomId) tickRoom(dt); fadeIn += dt;
+    } else { stepMotion(dt); updateOffer(); }
+    post.material.uniforms.uFade.value = Math.max(0, Math.min(1, fadeIn / FADE_IN)) * roomFadeValue();
   }
-  placeCamera(); camera.updateMatrixWorld();
-  weatherAmt += (weatherTarget - weatherAmt) * Math.min(1, dt * .35);
-  scene.fog.density = FOG_BASE + (FOG_HEAVY - FOG_BASE) * weatherAmt;
-  flakeMat.uniforms.uHeavy.value = weatherAmt;
-  flakeMat.uniforms.uTime.value += dt; flakeMat.uniforms.uCam.value.copy(camera.position);
-  updateGhost(dt); if (!quitting) tickMusic();
+  if (roomId) placeRoomCamera(); else placeCamera();
+  camera.updateMatrixWorld();
+  if (!roomId) {
+    weatherAmt += (weatherTarget - weatherAmt) * Math.min(1, dt * .35);
+    scene.fog.density = FOG_BASE + (FOG_HEAVY - FOG_BASE) * weatherAmt;
+    flakeMat.uniforms.uHeavy.value = weatherAmt;
+    flakeMat.uniforms.uTime.value += dt; flakeMat.uniforms.uCam.value.copy(camera.position);
+    updateGhost(dt);
+  }
+  if (!quitting) tickMusic();
   renderFrame();
 });
 
@@ -1221,9 +1584,11 @@ document.getElementById('quit').addEventListener('click', (e) => { e.stopPropaga
 pauseBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   if (!session || quitting) return;
-  if (userPaused) requestGo();
+  if (roomId) beginExit();
+  else if (userPaused) requestGo();
   else setUserPaused(true);
 });
+enterBtn.addEventListener('click', (e) => { e.stopPropagation(); beginEnter('ramen'); });
 
 const canvasEl = renderer.domElement;
 function onPtrDown(e) {
@@ -1259,7 +1624,7 @@ function onPtrUp(e) {
   const x = p.x, y = p.y;
   const dx = x - p.x0, dy = y - p.y0, elapsed = performance.now() - p.t0;
   const mode = p.mode || (Math.hypot(dx, dy) < AXIS_PX ? 'tap' : 'look');
-  if (mode === 'look' && !lookBackStop) startLookReturn();
+  if (mode === 'look' && !lookBackStop && !roomId) startLookReturn();
   window.__lastGesture = { mode, dx, dy, elapsed: +elapsed.toFixed(1), paused: userPaused };
 }
 canvasEl.addEventListener('pointerdown', onPtrDown);
@@ -1276,15 +1641,23 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (e.repeat) return;
     if (!session) beginSession();
+    else if (roomId) return;
     else if (!quitting) setUserPaused(!userPaused);
   } else if (c === 'Escape') {
     if (e.repeat) return;
     if (session && !quitting) beginQuit();
+  } else if (c === 'KeyE') {
+    e.preventDefault();
+    if (e.repeat || !session || quitting) return;
+    if (roomId) beginExit();
+    else if (offerRamen) beginEnter('ramen');
   } else if (c === 'KeyS') {
     e.preventDefault();
+    if (roomId) return;
     if (!e.repeat && session && !quitting) setUserPaused(true);
   } else if (c === 'KeyW') {
     e.preventDefault();
+    if (roomId) return;
     if (!e.repeat && session && !quitting) requestGo();
   } else if (c === 'ArrowLeft' || c === 'KeyA') {
     e.preventDefault(); heldLook.left = true;
@@ -1326,6 +1699,12 @@ window.__walk = {
   pause() { setUserPaused(true); return window.__walk.state; },
   resume() { setUserPaused(false); return window.__walk.state; },
   go() { requestGo(); return window.__walk.state; },
+  enter(id) { beginEnter(id || 'ramen'); return window.__walk.state; },
+  leave() { beginExit(); return window.__walk.state; },
+  room,
+  doors() {
+    return blocks.flatMap((b) => b.doors.map((d) => ({ kind: d.kind, side: d.side, dist: +(b.dist0 + d.along).toFixed(2), along: +d.along.toFixed(2), block: b.id, gap: +Math.abs((b.dist0 + d.along) - dist).toFixed(2) })));
+  },
   setLook(yaw, pitch) {
     if (yaw != null) lookYaw = yaw;
     if (pitch != null) lookPitch = pitch;
@@ -1351,6 +1730,7 @@ window.__walk = {
       else if (Math.abs(w - .45) < .01 && Math.abs(h - 1.5) < .01) kind = 'tea/sake';
       else if (Math.abs(w - 1.1) < .01 && Math.abs(h - .55) < .01) kind = 'plaque/exit';
       else if (Math.abs(w - .5) < .01 && Math.abs(h - 1) < .01) kind = 'book';
+      else if (Math.abs(w - 1.6) < .01 && Math.abs(h - .7) < .01) kind = 'ramen';
       const wp = new THREE.Vector3(); o.getWorldPosition(wp);
       const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
       const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
@@ -1375,10 +1755,10 @@ window.__walk = {
     });
     return out;
   },
-  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
+  get state() { ensurePace(time + 1); return { time, dist, pace: +paceAt(time).toFixed(3), speed, speedTarget, v: +(speed * heldPace * userPauseMul).toFixed(4), res: internalRes, dither: ditherOn, rt: [rtW, rtH], session, paused: userPaused, lookBack: lookBackStop, mul: +userPauseMul.toFixed(3), quitting, room: roomId, offer: offerRamen && { dist: +offerRamen.dist.toFixed(2), gap: +offerRamen.gap.toFixed(2), side: offerRamen.side }, enter: enterBtn.style.display !== 'none', music: curSlot && curSlot.track.id, guide: getComputedStyle(guide).display !== 'none', tap: getComputedStyle(tap).display !== 'none', yaw: +lookYaw.toFixed(4), pitch: +lookPitch.toFixed(4), yawDeg: +(wrapAngle(lookYaw) * 180 / Math.PI).toFixed(2), pitchDeg: +(lookPitch * 180 / Math.PI).toFixed(2), prints: prints.reduce((n, pr) => n + (pr && pr.fade > 0 && pr.dist <= dist + .05 ? 1 : 0), 0), aheadPrints: prints.reduce((n, pr) => n + (pr && pr.dist > dist + .05 ? 1 : 0), 0), blocksKept: blocks.length, behind: blocks.length ? +(dist - blocks[0].dist0).toFixed(1) : 0, rebaseCount, events: paceEvents.map((e) => ({ type: e.type, lo: e.lo, t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), t2: +e.t2.toFixed(2), t3: +e.t3.toFixed(2) })), blocks: blocks.map((b) => ({ id: b.id, kind: b.kind, dir: b.dir, w: b.width, d0: +b.dist0.toFixed(2), d1: +b.dist1.toFixed(2) })) }; }
 };
 window.__music = {
-  get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
+  get state() { return { index: musicIndex, track: curSlot && curSlot.track.id, scene: musicScene, gain: curSlot ? +curSlot.gain.gain.value.toFixed(3) : 0, ext: preferredExt, xfAt, weatherAmt, weatherTarget, playlist: PLAYLIST.map((p) => p.id) }; },
   forceXfSoon(sec = 1.2) { if (!curSlot) return false; xfAt = ac_.currentTime + sec; preloadAt = 0; preloadNext(); console.log('music force xf in', sec); return true; }
 };
 </script>
